@@ -1,0 +1,43 @@
+# Dependencies
+node_modules/
+
+# Expo
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+
+# Android build artifacts & signing keys (keep android/ source & gradle config tracked!)
+android/.gradle/
+android/build/
+android/app/build/
+android/app/.cxx/
+android/local.properties
+*.apk
+*.aab
+*.keystore
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.pem
+
+# iOS generated folder
+/ios
+
+# Metro & debug logs
+.metro-health-check*
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+.kotlin/
+*.orig.*
+
+# OS & local env
+.DS_Store
+Thumbs.db
+.env*.local
+*.tsbuildinfo
+.agents/
+AGENTS.md
