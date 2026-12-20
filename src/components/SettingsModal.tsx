@@ -25,6 +25,7 @@ import {
   Copy,
   Download,
   FolderSync,
+  Globe,
   History,
   Link2,
   ListMusic,
@@ -71,6 +72,7 @@ import {
   type PerfSnapshot,
 } from '../utils/perfMonitor';
 import { useSafeAreaInsets } from '../utils/safeArea';
+import { useI18n, type AppLanguage } from '../i18n/translations';
 
 export interface PreviewCoverSample {
   label: string;
@@ -137,6 +139,7 @@ type SettingsSubView =
   | 'merged_artists'
   | 'library_cat'
   | 'duplicates'
+  | 'language'
   | 'diagnostics';
 
 const PARENT_VIEW: Record<SettingsSubView, SettingsSubView | null> = {
@@ -152,23 +155,24 @@ const PARENT_VIEW: Record<SettingsSubView, SettingsSubView | null> = {
   merged_artists: 'artists_cat',
   library_cat: 'main',
   duplicates: 'library_cat',
+  language: 'main',
   diagnostics: 'main',
 };
 
-const QUEUE_OPTIONS: Array<{ id: QueueMode; label: string }> = [
-  { id: 'replace_all', label: 'Reproduzir todas as faixas' },
-  { id: 'replace_single', label: 'Reproduzir apenas a faixa selecionada' },
-  { id: 'append_end', label: 'Adicionar ao fim da fila atual' },
-  { id: 'play_next', label: 'Adicionar após a faixa atual' },
+const QUEUE_OPTION_KEYS: Array<{ id: QueueMode; labelKey: 'queueReplaceAll' | 'queueReplaceSingle' | 'queueAppendEnd' | 'queuePlayNext' }> = [
+  { id: 'replace_all', labelKey: 'queueReplaceAll' },
+  { id: 'replace_single', labelKey: 'queueReplaceSingle' },
+  { id: 'append_end', labelKey: 'queueAppendEnd' },
+  { id: 'play_next', labelKey: 'queuePlayNext' },
 ];
 
 const HIT_SLOP_SM = { top: 10, bottom: 10, left: 10, right: 10 };
 const PRESS_RETENTION = { top: 36, bottom: 36, left: 36, right: 36 };
 
-const MINI_PRESETS: Array<{ id: string; label: string; style: Partial<MiniPlayerStyleConfig> }> = [
+const MINI_PRESETS: Array<{ id: string; labelKey: 'presetDefault' | 'presetIosGlass' | 'presetCrystal' | 'presetSmoked'; style: Partial<MiniPlayerStyleConfig> }> = [
   {
     id: 'default',
-    label: 'Padrão',
+    labelKey: 'presetDefault',
     style: {
       height: DEFAULT_MINI_PLAYER_STYLE.height,
       radius: DEFAULT_MINI_PLAYER_STYLE.radius,
@@ -182,7 +186,7 @@ const MINI_PRESETS: Array<{ id: string; label: string; style: Partial<MiniPlayer
   },
   {
     id: 'ios_glass',
-    label: 'iOS Liquid Glass',
+    labelKey: 'presetIosGlass',
     style: {
       height: 64,
       radius: 40,
@@ -198,7 +202,7 @@ const MINI_PRESETS: Array<{ id: string; label: string; style: Partial<MiniPlayer
   },
   {
     id: 'crystal',
-    label: 'Vidro Cristal',
+    labelKey: 'presetCrystal',
     style: {
       height: 66,
       radius: 34,
@@ -212,7 +216,7 @@ const MINI_PRESETS: Array<{ id: string; label: string; style: Partial<MiniPlayer
   },
   {
     id: 'smoked',
-    label: 'Fumê Escuro',
+    labelKey: 'presetSmoked',
     style: {
       height: 61,
       radius: 40,
@@ -226,44 +230,13 @@ const MINI_PRESETS: Array<{ id: string; label: string; style: Partial<MiniPlayer
   },
 ];
 
-const FALLBACK_PREVIEW_PALETTES: PreviewCoverSample[] = [
-  {
-    label: 'Atual',
-    title: 'Música atual',
-    artist: 'Potlyfy',
-    accentRgb: [215, 85, 55],
-    mirrorRgb: [195, 75, 50],
-  },
-  {
-    label: 'Dourado',
-    title: '2h30',
-    artist: 'Prévia de luz quente',
-    accentRgb: [224, 178, 52],
-    mirrorRgb: [212, 162, 42],
-  },
-  {
-    label: 'Roxo',
-    title: 'Noite Neon',
-    artist: 'Prévia de luz fria',
-    accentRgb: [145, 95, 235],
-    mirrorRgb: [120, 72, 220],
-  },
-  {
-    label: 'Esmeralda',
-    title: 'Estúdio',
-    artist: 'Prévia verde',
-    accentRgb: [48, 185, 128],
-    mirrorRgb: [36, 152, 108],
-  },
-];
-
-function formatHistoryDayGroup(ts: number): 'Hoje' | 'Ontem' | 'Anteriores' {
+function formatHistoryDayGroup(ts: number): 'dayToday' | 'dayYesterday' | 'dayOlder' {
   const now = new Date();
   const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const yesterdayStart = todayStart - 24 * 60 * 60 * 1000;
-  if (ts >= todayStart) return 'Hoje';
-  if (ts >= yesterdayStart) return 'Ontem';
-  return 'Anteriores';
+  if (ts >= todayStart) return 'dayToday';
+  if (ts >= yesterdayStart) return 'dayYesterday';
+  return 'dayOlder';
 }
 
 function formatHistoryClock(ts: number): string {
@@ -299,7 +272,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
     onPreviewDuplicateTrack,
     onDeleteDuplicateCopy,
     onCleanAllDuplicates,
-    appVersion = '1.8.0',
+    appVersion = '1.9.0',
     appAbiLabel = '64-bit',
     updateCheckBusy = false,
     updateStatusText = '',
@@ -311,6 +284,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
     onInstallPendingApk,
   }) => {
     const insets = useSafeAreaInsets();
+    const { t, lang } = useI18n();
     const [subView, setSubView] = useState<SettingsSubView>('main');
     const [cleaningDups, setCleaningDups] = useState(false);
     const [updatingYtDlp, setUpdatingYtDlp] = useState(false);
@@ -360,19 +334,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
 
     const [ar, ag, ab] = accentRgb;
     const accentColor = `rgb(${ar},${ag},${ab})`;
-    const bgCol = settings.lightTheme ? '#f3f4f8' : '#0b0c10';
-    const cardBg = settings.lightTheme ? '#ffffff' : 'rgba(255,255,255,0.06)';
-    const textPrimary = settings.lightTheme ? '#141318' : '#f5f6f8';
-    const textSecondary = settings.lightTheme ? '#6e6c78' : 'rgba(245,246,248,0.58)';
-    const borderCol = settings.lightTheme ? 'rgba(0,0,0,0.07)' : 'rgba(255,255,255,0.09)';
+    const bgCol = '#0b0c10';
+    const cardBg = 'rgba(255,255,255,0.06)';
+    const textPrimary = '#f5f6f8';
+    const textSecondary = 'rgba(245,246,248,0.58)';
+    const borderCol = 'rgba(255,255,255,0.09)';
 
     const lightLevel = lightIntensityToLevel(settings.lightIntensity);
     const minArtistTracks = Math.max(1, Math.round(settings.minArtistTracks ?? 4));
     const minArtistDisplay = Math.max(0, minArtistTracks - 1);
 
-    const queueSummary =
-      QUEUE_OPTIONS.find((q) => q.id === settings.queueMode)?.label ||
-      'Reproduzir todas as faixas';
+    const queueSummary = t(
+      QUEUE_OPTION_KEYS.find((q) => q.id === settings.queueMode)?.labelKey || 'queueReplaceAll'
+    );
 
     const hiddenArtistEntries = Object.entries(settings.hiddenArtists || {});
     const mergedArtistEntries = Object.entries(settings.artistAliases || {});
@@ -384,15 +358,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
       }
       return [
         {
-          label: 'Atual',
-          title: 'Música atual',
+          label: t('sampleCurrent'),
+          title: t('samplePlaying'),
           artist: 'Potlyfy',
           accentRgb,
           mirrorRgb: mirrorRgb || accentRgb,
         },
-        ...FALLBACK_PREVIEW_PALETTES.slice(1),
+        {
+          label: t('sampleGold'),
+          title: t('sampleWarmLight'),
+          artist: t('sampleGoldSub'),
+          accentRgb: [224, 178, 52],
+          mirrorRgb: [212, 162, 42],
+        },
+        {
+          label: t('samplePurple'),
+          title: t('sampleNeonLight'),
+          artist: t('samplePurpleSub'),
+          accentRgb: [145, 95, 235],
+          mirrorRgb: [120, 72, 220],
+        },
+        {
+          label: t('sampleEmerald'),
+          title: t('sampleStudio'),
+          artist: t('sampleEmeraldSub'),
+          accentRgb: [48, 185, 128],
+          mirrorRgb: [36, 152, 108],
+        },
       ];
-    }, [previewSamples, accentRgb, mirrorRgb]);
+    }, [previewSamples, accentRgb, mirrorRgb, t]);
 
     const activeSample = effectiveSamples[previewIdx % effectiveSamples.length] || effectiveSamples[0];
 
@@ -415,9 +409,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
       setYtDlpMsg('');
       try {
         const res = await onUpdateYtDlp();
-        setYtDlpMsg(`Motor yt-dlp: ${res}`);
+        setYtDlpMsg(t('ytDlpEngineStatus', { res }));
       } catch (e: any) {
-        setYtDlpMsg(`Erro: ${e?.message || String(e)}`);
+        setYtDlpMsg(e?.message || String(e));
       } finally {
         setUpdatingYtDlp(false);
       }
@@ -457,7 +451,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
     );
 
     const handleSaveMiniPreset = useCallback(() => {
-      const name = presetNameInput.trim() || `Meu estilo ${savedMiniPresets.length + 1}`;
+      const name = presetNameInput.trim() || t('myStyleDefaultName', { n: savedMiniPresets.length + 1 });
       const entry: SavedMiniPlayerPreset = {
         id: `mp_${Date.now().toString(36)}`,
         name,
@@ -470,7 +464,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
       });
       setPresetNameInput('');
       setSavingPresetOpen(false);
-    }, [presetNameInput, savedMiniPresets, miniStyle, settings.miniPlayerSkipButtons, onUpdateSettings]);
+    }, [presetNameInput, savedMiniPresets, miniStyle, settings.miniPlayerSkipButtons, onUpdateSettings, t]);
 
     const handleDeleteMiniPreset = useCallback(
       (id: string) => {
@@ -482,45 +476,47 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
     );
 
     const groupedHistory = useMemo(() => {
-      const groups: Array<{ label: 'Hoje' | 'Ontem' | 'Anteriores'; items: PlaybackHistoryEntry[] }> = [
-        { label: 'Hoje', items: [] },
-        { label: 'Ontem', items: [] },
-        { label: 'Anteriores', items: [] },
+      const groups: Array<{ key: 'dayToday' | 'dayYesterday' | 'dayOlder'; label: string; items: PlaybackHistoryEntry[] }> = [
+        { key: 'dayToday', label: t('dayToday'), items: [] },
+        { key: 'dayYesterday', label: t('dayYesterday'), items: [] },
+        { key: 'dayOlder', label: t('dayOlder'), items: [] },
       ];
       for (const entry of historyEntries) {
         const g = formatHistoryDayGroup(entry.playedAt);
-        const bucket = groups.find((x) => x.label === g);
+        const bucket = groups.find((x) => x.key === g);
         if (bucket) bucket.items.push(entry);
       }
       return groups.filter((g) => g.items.length > 0);
-    }, [historyEntries]);
+    }, [historyEntries, t]);
 
     const headerTitle =
       subView === 'personalization'
-        ? 'Personalização'
+        ? t('catPersonalization')
         : subView === 'lighting'
-          ? 'Iluminação & Tema'
+          ? t('catLighting')
           : subView === 'miniplayer'
-            ? 'Personalizar Mini-Player'
+            ? t('catMiniPlayer')
             : subView === 'playback'
-              ? 'Reprodução'
+              ? t('catPlayback')
               : subView === 'queue'
-                ? 'Configurações de fila'
+                ? t('catQueue')
                 : subView === 'history'
-                  ? 'Histórico'
+                  ? t('catHistory')
                   : subView === 'artists_cat'
-                    ? 'Cantores'
+                    ? t('catArtists')
                     : subView === 'hidden_artists'
-                      ? 'Cantores ocultos'
+                      ? t('catHiddenArtists')
                       : subView === 'merged_artists'
-                        ? 'Cantores mesclados'
+                        ? t('catMergedArtists')
                         : subView === 'library_cat'
-                          ? 'Biblioteca & Downloads'
+                          ? t('catLibrary')
                           : subView === 'duplicates'
-                            ? 'Músicas repetidas'
-                            : subView === 'diagnostics'
-                              ? 'Diagnóstico e desempenho'
-                              : 'Configurações';
+                            ? t('catDuplicates')
+                            : subView === 'language'
+                              ? t('catLanguage')
+                              : subView === 'diagnostics'
+                                ? t('catDiagnostics')
+                                : t('settingsTitle');
 
     const renderStepperBtn = (
       symbol: '-' | '+',
@@ -537,11 +533,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
           {
             borderColor: borderCol,
             opacity: disabled ? 0.3 : 1,
-            backgroundColor: disabled
-              ? settings.lightTheme
-                ? 'rgba(0,0,0,0.04)'
-                : 'rgba(255,255,255,0.03)'
-              : 'transparent',
+            backgroundColor: disabled ? 'rgba(255,255,255,0.03)' : 'transparent',
           },
         ]}
         onPress={onPress}
@@ -594,12 +586,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 delayPressIn={0}
                 onPress={() => {
                   Alert.alert(
-                    'Limpar histórico',
-                    'Deseja apagar todas as músicas do histórico de reprodução?',
+                    t('clearHistoryTitle'),
+                    t('clearHistoryMsg'),
                     [
-                      { text: 'Cancelar', style: 'cancel' },
+                      { text: t('cancel'), style: 'cancel' },
                       {
-                        text: 'Limpar',
+                        text: t('clear'),
                         style: 'destructive',
                         onPress: () => onClearHistory(),
                       },
@@ -609,7 +601,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 style={[styles.restoreChip, { borderColor: borderCol, backgroundColor: cardBg }]}
               >
                 <Text style={{ color: textPrimary, fontSize: 12, fontWeight: '700' }}>
-                  Limpar
+                  {t('clear')}
                 </Text>
               </TouchableOpacity>
             )}
@@ -637,7 +629,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                     </View>
                   </View>
                   <Text style={[styles.itemSub, { color: textSecondary }]}>
-                    {`${albumCount} playlist(s) • ${trackCount} música(s) • ${appAbiLabel}`}
+                    {`${albumCount} ${albumCount === 1 ? t('playlistSingular').toLowerCase() : t('playlistPlural').toLowerCase()} • ${trackCount} ${trackCount === 1 ? t('songSingular') : t('songPlural')} • ${appAbiLabel}`}
                   </Text>
                 </View>
               </View>
@@ -653,9 +645,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                     <Palette size={20} color={textPrimary} />
                   </View>
                   <View style={{ flex: 1 }}>
-                    <Text style={[styles.catTitle, { color: textPrimary }]}>Personalização</Text>
+                    <Text style={[styles.catTitle, { color: textPrimary }]}>{t('catPersonalization')}</Text>
                     <Text numberOfLines={1} style={[styles.itemSub, { color: textSecondary }]}>
-                      {`${settings.lightTheme ? 'Branco Fosco' : 'Escuro Fosco'} • Luz ${lightLevel}/5 • Mini-Player`}
+                      {t('summaryPersonalization', { level: lightLevel })}
                     </Text>
                   </View>
                   <ChevronRight size={18} color={textSecondary} />
@@ -670,9 +662,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                     <Sliders size={20} color={textPrimary} />
                   </View>
                   <View style={{ flex: 1 }}>
-                    <Text style={[styles.catTitle, { color: textPrimary }]}>Reprodução</Text>
+                    <Text style={[styles.catTitle, { color: textPrimary }]}>{t('catPlayback')}</Text>
                     <Text numberOfLines={1} style={[styles.itemSub, { color: textSecondary }]}>
-                      {`Fade ${settings.crossfadeSec === 0 ? 'Off' : `${settings.crossfadeSec}s`} • ${settings.playbackSpeed.toFixed(1).replace('.', ',')}x • Fila`}
+                      {t('summaryPlayback', {
+                        fade: settings.crossfadeSec === 0 ? t('off') : `${settings.crossfadeSec}s`,
+                        speed:
+                          lang === 'pt'
+                            ? settings.playbackSpeed.toFixed(1).replace('.', ',')
+                            : settings.playbackSpeed.toFixed(1),
+                      })}
                     </Text>
                   </View>
                   <ChevronRight size={18} color={textSecondary} />
@@ -687,11 +685,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                     <History size={20} color={textPrimary} />
                   </View>
                   <View style={{ flex: 1 }}>
-                    <Text style={[styles.catTitle, { color: textPrimary }]}>Histórico</Text>
+                    <Text style={[styles.catTitle, { color: textPrimary }]}>{t('catHistory')}</Text>
                     <Text numberOfLines={1} style={[styles.itemSub, { color: textSecondary }]}>
                       {historyEntries.length === 0
-                        ? 'Nenhuma música reproduzida ainda'
-                        : `${historyEntries.length} reprodução(ões) recente(s)`}
+                        ? t('summaryHistoryEmpty')
+                        : t('summaryHistoryCount', { count: historyEntries.length })}
                     </Text>
                   </View>
                   <ChevronRight size={18} color={textSecondary} />
@@ -706,9 +704,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                     <Users size={20} color={textPrimary} />
                   </View>
                   <View style={{ flex: 1 }}>
-                    <Text style={[styles.catTitle, { color: textPrimary }]}>Cantores</Text>
+                    <Text style={[styles.catTitle, { color: textPrimary }]}>{t('catArtists')}</Text>
                     <Text numberOfLines={1} style={[styles.itemSub, { color: textSecondary }]}>
-                      {`Mínimo > ${minArtistDisplay} • ${hiddenArtistEntries.length} oculto(s) • ${mergedArtistEntries.length} fusão(ões)`}
+                      {t('summaryArtists', {
+                        min: minArtistDisplay,
+                        hidden: hiddenArtistEntries.length,
+                        merged: mergedArtistEntries.length,
+                      })}
                     </Text>
                   </View>
                   <ChevronRight size={18} color={textSecondary} />
@@ -723,11 +725,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                     <Download size={20} color={textPrimary} />
                   </View>
                   <View style={{ flex: 1 }}>
-                    <Text style={[styles.catTitle, { color: textPrimary }]}>Biblioteca & Downloads</Text>
+                    <Text style={[styles.catTitle, { color: textPrimary }]}>{t('catLibrary')}</Text>
                     <Text numberOfLines={1} style={[styles.itemSub, { color: duplicateGroups.length > 0 ? accentColor : textSecondary }]}>
                       {duplicateGroups.length > 0
-                        ? `${duplicateGroups.length} grupo(s) de repetidas • ${settings.downloadFormat.toUpperCase()}`
-                        : `Formato ${settings.downloadFormat.toUpperCase()} • Pastas, links e yt-dlp`}
+                        ? t('summaryLibraryDups', {
+                            count: duplicateGroups.length,
+                            fmt: settings.downloadFormat.toUpperCase(),
+                          })
+                        : t('summaryLibraryClean', {
+                            fmt: settings.downloadFormat.toUpperCase(),
+                          })}
+                    </Text>
+                  </View>
+                  <ChevronRight size={18} color={textSecondary} />
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  delayPressIn={0}
+                  onPress={() => setSubView('language')}
+                  style={[styles.catRow, { borderTopWidth: 1, borderTopColor: borderCol }]}
+                >
+                  <View style={[styles.catIconWrap, { backgroundColor: `rgba(${ar},${ag},${ab},0.14)` }]}>
+                    <Globe size={20} color={textPrimary} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.catTitle, { color: textPrimary }]}>{t('catLanguage')}</Text>
+                    <Text numberOfLines={1} style={[styles.itemSub, { color: textSecondary }]}>
+                      {lang === 'pt' ? t('langPortuguese') : t('langEnglish')}
                     </Text>
                   </View>
                   <ChevronRight size={18} color={textSecondary} />
@@ -742,11 +766,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                     <Activity size={20} color={textPrimary} />
                   </View>
                   <View style={{ flex: 1 }}>
-                    <Text style={[styles.catTitle, { color: textPrimary }]}>Diagnóstico e desempenho</Text>
+                    <Text style={[styles.catTitle, { color: textPrimary }]}>{t('catDiagnostics')}</Text>
                     <Text numberOfLines={1} style={[styles.itemSub, { color: settings.diagnosticsEnabled ? accentColor : textSecondary }]}>
                       {settings.diagnosticsEnabled
-                        ? 'Gravando tempos ao vivo'
-                        : 'FPS, boot, memória e caches'}
+                        ? t('summaryDiagActive')
+                        : t('summaryDiagIdle')}
                     </Text>
                   </View>
                   <ChevronRight size={18} color={textSecondary} />
@@ -754,7 +778,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
               </View>
 
               {/* Updates & Version Card */}
-              <Text style={[styles.secLabel, { color: textSecondary }]}>Atualizações & Versão</Text>
+              <Text style={[styles.secLabel, { color: textSecondary }]}>{t('updatesAndVersionSec')}</Text>
               <View style={[styles.groupCard, { backgroundColor: cardBg, borderColor: borderCol }]}>
                 <TouchableOpacity
                   delayPressIn={0}
@@ -780,15 +804,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.catTitle, { color: textPrimary }]}>
                       {pendingApkPath
-                        ? 'Instalar atualização baixada'
+                        ? t('installDownloadedUpdate')
                         : updateDownloadPct !== null
-                          ? `Baixando atualização (${updateDownloadPct}%)...`
+                          ? t('downloadingUpdatePct', { pct: updateDownloadPct })
                           : availableUpdate?.hasUpdate
-                            ? `Atualizar para v${availableUpdate.latestVersion}`
-                            : 'Checar atualizações no GitHub'}
+                            ? t('updateToVersion', { ver: availableUpdate.latestVersion })
+                            : t('checkGitHubUpdates')}
                     </Text>
                     <Text numberOfLines={2} style={[styles.itemSub, { color: availableUpdate?.hasUpdate ? accentColor : textSecondary }]}>
-                      {updateStatusText || `Versão atual: Potlyfy v${appVersion} (${appAbiLabel})`}
+                      {updateStatusText || t('currentVersionLine', { ver: appVersion, abi: appAbiLabel })}
                     </Text>
                     {updateDownloadPct !== null && (
                       <View
@@ -818,10 +842,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 <View style={[styles.itemRow, { borderTopWidth: 1, borderTopColor: borderCol }]}>
                   <View style={{ flex: 1, paddingRight: 10 }}>
                     <Text style={[styles.itemTitle, { color: textPrimary }]}>
-                      Checar atualizações ao abrir
+                      {t('checkUpdatesOnStart')}
                     </Text>
                     <Text style={[styles.itemSub, { color: textSecondary }]}>
-                      Avisa quando sair versão nova no GitHub
+                      {t('checkUpdatesOnStartSub')}
                     </Text>
                   </View>
                   <Switch
@@ -839,13 +863,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
               </View>
             </ScrollView>
           ) : subView === 'personalization' ? (
-            /* ================= PERSONALIZAÇÃO HUB ================= */
+            /* ================= PERSONALIZATION HUB ================= */
             <ScrollView
               contentContainerStyle={styles.scroll}
               showsVerticalScrollIndicator={false}
               overScrollMode="never"
             >
-              <Text style={[styles.secLabel, { color: textSecondary }]}>Aparência ao vivo</Text>
+              <Text style={[styles.secLabel, { color: textSecondary }]}>{t('liveAppearanceSec')}</Text>
               <View style={[styles.groupCard, { backgroundColor: cardBg, borderColor: borderCol }]}>
                 <TouchableOpacity
                   delayPressIn={0}
@@ -857,10 +881,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.catTitle, { color: textPrimary }]}>
-                      Iluminação & Tema
+                      {t('lightingCardTitle')}
                     </Text>
                     <Text style={[styles.itemSub, { color: textSecondary }]}>
-                      {`${settings.lightTheme ? 'Branco Fosco' : 'Escuro Fosco'} • Intensidade ${lightLevel} de 5 (preview ao vivo)`}
+                      {t('lightingCardSub', { level: lightLevel })}
                     </Text>
                   </View>
                   <ChevronRight size={18} color={textSecondary} />
@@ -876,103 +900,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.catTitle, { color: textPrimary }]}>
-                      Personalizar Mini-Player
+                      {t('catMiniPlayer')}
                     </Text>
                     <Text style={[styles.itemSub, { color: textSecondary }]}>
-                      {`${miniStyle.height}px • Blur ${miniStyle.blur} • ${miniStyle.glassDistortion ? 'Vidro iOS ligado' : 'Vidro padrão'}${settings.miniPlayerSkipButtons ? ' • Setas ativas' : ''}`}
+                      {t('miniPlayerCardSub', {
+                        height: miniStyle.height,
+                        blur: miniStyle.blur,
+                        glass: miniStyle.glassDistortion ? t('glassIosOn') : t('glassDefault'),
+                        arrows: settings.miniPlayerSkipButtons ? t('arrowsActiveSuffix') : '',
+                      })}
                     </Text>
                   </View>
                   <ChevronRight size={18} color={textSecondary} />
                 </TouchableOpacity>
               </View>
-
-              {/* Updates & Version Card */}
-              <Text style={[styles.secLabel, { color: textSecondary }]}>Atualizações & Versão</Text>
-              <View style={[styles.groupCard, { backgroundColor: cardBg, borderColor: borderCol }]}>
-                <TouchableOpacity
-                  delayPressIn={0}
-                  disabled={updateCheckBusy || updateDownloadPct !== null}
-                  onPress={() => {
-                    if (pendingApkPath && onInstallPendingApk) {
-                      onInstallPendingApk();
-                    } else if (availableUpdate?.hasUpdate && onInstallUpdate) {
-                      onInstallUpdate();
-                    } else {
-                      onCheckUpdateManual?.();
-                    }
-                  }}
-                  style={styles.catRow}
-                >
-                  <View style={[styles.catIconWrap, { backgroundColor: `rgba(${ar},${ag},${ab},0.16)` }]}>
-                    {updateCheckBusy || updateDownloadPct !== null ? (
-                      <ActivityIndicator size="small" color={accentColor} />
-                    ) : (
-                      <ArrowDownCircle size={20} color={availableUpdate?.hasUpdate ? accentColor : textPrimary} />
-                    )}
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.catTitle, { color: textPrimary }]}>
-                      {pendingApkPath
-                        ? 'Instalar atualização baixada'
-                        : updateDownloadPct !== null
-                          ? `Baixando atualização (${updateDownloadPct}%)...`
-                          : availableUpdate?.hasUpdate
-                            ? `Atualizar para v${availableUpdate.latestVersion}`
-                            : 'Checar atualizações no GitHub'}
-                    </Text>
-                    <Text numberOfLines={2} style={[styles.itemSub, { color: availableUpdate?.hasUpdate ? accentColor : textSecondary }]}>
-                      {updateStatusText || `Versão atual: Potlyfy v${appVersion} (${appAbiLabel})`}
-                    </Text>
-                    {updateDownloadPct !== null && (
-                      <View
-                        style={{
-                          height: 4,
-                          borderRadius: 99,
-                          backgroundColor: borderCol,
-                          overflow: 'hidden',
-                          marginTop: 7,
-                        }}
-                      >
-                        <View
-                          style={{
-                            width: `${Math.max(4, Math.min(100, updateDownloadPct))}%`,
-                            height: '100%',
-                            backgroundColor: accentColor,
-                          }}
-                        />
-                      </View>
-                    )}
-                  </View>
-                  {!updateCheckBusy && updateDownloadPct === null && (
-                    <ChevronRight size={18} color={textSecondary} />
-                  )}
-                </TouchableOpacity>
-
-                <View style={[styles.itemRow, { borderTopWidth: 1, borderTopColor: borderCol }]}>
-                  <View style={{ flex: 1, paddingRight: 10 }}>
-                    <Text style={[styles.itemTitle, { color: textPrimary }]}>
-                      Checar atualizações ao abrir
-                    </Text>
-                    <Text style={[styles.itemSub, { color: textSecondary }]}>
-                      Avisa quando sair versão nova no GitHub
-                    </Text>
-                  </View>
-                  <Switch
-                    value={!settings.autoUpdateCheckDisabled}
-                    onValueChange={(v) =>
-                      onUpdateSettings({
-                        autoUpdateCheckDisabled: !v,
-                        ...(v ? { ignoredUpdateVersion: '' } : {}),
-                      })
-                    }
-                    thumbColor="#ffffff"
-                    trackColor={{ false: 'rgba(140,145,160,0.34)', true: accentColor }}
-                  />
-                </View>
-              </View>
             </ScrollView>
           ) : subView === 'lighting' ? (
-            /* ================= LIVE LIGHTING & THEME STUDIO ================= */
+            /* ================= LIVE AMBIENT LIGHTING STUDIO ================= */
             <ScrollView
               contentContainerStyle={styles.scroll}
               showsVerticalScrollIndicator={false}
@@ -984,7 +928,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                   styles.lightingStage,
                   {
                     borderColor: borderCol,
-                    backgroundColor: settings.lightTheme ? '#f3f4f7' : '#0b0b0e',
+                    backgroundColor: '#0b0b0e',
                   },
                 ]}
               >
@@ -994,14 +938,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                   mirrorRgb={activeSample.mirrorRgb}
                   intensity={settings.lightIntensity}
                   blurPx={settings.lightBlur}
-                  lightTheme={settings.lightTheme}
+                  lightTheme={false}
                 />
 
                 <View style={styles.lightingStageInner}>
                   <View style={styles.lightingStageHeader}>
                     <Text
                       style={{
-                        color: settings.lightTheme ? '#141318' : '#f5f6f8',
+                        color: '#f5f6f8',
                         fontSize: 17,
                         fontWeight: '800',
                       }}
@@ -1011,21 +955,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                     <View
                       style={[
                         styles.lightingBadge,
-                        {
-                          backgroundColor: settings.lightTheme
-                            ? 'rgba(0,0,0,0.08)'
-                            : 'rgba(255,255,255,0.12)',
-                        },
+                        { backgroundColor: 'rgba(255,255,255,0.12)' },
                       ]}
                     >
                       <Text
                         style={{
-                          color: settings.lightTheme ? '#141318' : '#f5f6f8',
+                          color: '#f5f6f8',
                           fontSize: 11.5,
                           fontWeight: '800',
                         }}
                       >
-                        Luz {lightLevel} / 5
+                        {t('lightBadge', { level: lightLevel })}
                       </Text>
                     </View>
                   </View>
@@ -1054,7 +994,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                     <Text
                       numberOfLines={1}
                       style={{
-                        color: settings.lightTheme ? '#141318' : '#f5f6f8',
+                        color: '#f5f6f8',
                         fontSize: 15,
                         fontWeight: '800',
                         marginTop: 10,
@@ -1065,7 +1005,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                     <Text
                       numberOfLines={1}
                       style={{
-                        color: settings.lightTheme ? '#6e6c78' : 'rgba(245,246,248,0.68)',
+                        color: 'rgba(245,246,248,0.68)',
                         fontSize: 12,
                         marginTop: 2,
                       }}
@@ -1078,12 +1018,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                     style={[
                       styles.lightingMockCard,
                       {
-                        backgroundColor: settings.lightTheme
-                          ? 'rgba(255,255,255,0.78)'
-                          : 'rgba(255,255,255,0.08)',
-                        borderColor: settings.lightTheme
-                          ? 'rgba(0,0,0,0.08)'
-                          : 'rgba(255,255,255,0.10)',
+                        backgroundColor: 'rgba(255,255,255,0.08)',
+                        borderColor: 'rgba(255,255,255,0.10)',
                       },
                     ]}
                   >
@@ -1093,20 +1029,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                     <View style={{ flex: 1 }}>
                       <Text
                         style={{
-                          color: settings.lightTheme ? '#141318' : '#f5f6f8',
+                          color: '#f5f6f8',
                           fontSize: 12.5,
                           fontWeight: '700',
                         }}
                       >
-                        Prévia ao vivo do Espelho Fosco
+                        {t('liveMirrorPreviewTitle')}
                       </Text>
                       <Text
                         style={{
-                          color: settings.lightTheme ? '#6e6c78' : 'rgba(245,246,248,0.6)',
+                          color: 'rgba(245,246,248,0.6)',
                           fontSize: 11,
                         }}
                       >
-                        {settings.lightTheme ? 'Tema Branco Fosco' : 'Tema Escuro Fosco'}
+                        {t('darkFrostedMode')}
                       </Text>
                     </View>
                   </View>
@@ -1116,7 +1052,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
               {/* Cover Sample Tester */}
               {effectiveSamples.length > 1 && (
                 <>
-                  <Text style={[styles.secLabel, { color: textSecondary }]}>Testar com outra capa</Text>
+                  <Text style={[styles.secLabel, { color: textSecondary }]}>{t('testAnotherCover')}</Text>
                   <ScrollView
                     horizontal
                     showsHorizontalScrollIndicator={false}
@@ -1154,16 +1090,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 </>
               )}
 
-              {/* Light Intensity 0 to 5 (NO percentage, + disabled/grayed at 5, - disabled/grayed at 0) */}
-              <Text style={[styles.secLabel, { color: textSecondary }]}>Iluminação</Text>
+              {/* Light Intensity 0 to 5 */}
+              <Text style={[styles.secLabel, { color: textSecondary }]}>{t('lightingSec')}</Text>
               <View style={[styles.groupCard, { backgroundColor: cardBg, borderColor: borderCol }]}>
                 <View style={styles.itemRow}>
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.itemTitle, { color: textPrimary }]}>
-                      Intensidade da luz
+                      {t('lightIntensityLabel')}
                     </Text>
                     <Text style={[styles.itemSub, { color: textSecondary }]}>
-                      Nível de 0 (desligado) até 5 (máximo)
+                      {t('lightIntensitySub')}
                     </Text>
                   </View>
                   <View style={styles.stepRow}>
@@ -1183,7 +1119,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
 
                 <View style={{ borderTopWidth: 1, borderTopColor: borderCol }}>
                   <SmoothSlider
-                    label="Ajuste deslizante"
+                    label={t('sliderAdjustLabel')}
                     valueLabel={`${lightLevel} / 5`}
                     value={lightLevel}
                     min={0}
@@ -1198,56 +1134,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                       })
                     }
                   />
-                </View>
-              </View>
-
-              {/* Theme Picker */}
-              <Text style={[styles.secLabel, { color: textSecondary }]}>Tema do aplicativo</Text>
-              <View style={[styles.groupCard, { backgroundColor: cardBg, borderColor: borderCol }]}>
-                <View style={styles.themeRow}>
-                  <TouchableOpacity
-                    delayPressIn={0}
-                    pressRetentionOffset={PRESS_RETENTION}
-                    onPress={() => onUpdateSettings({ lightTheme: false })}
-                    style={[
-                      styles.themeBtn,
-                      {
-                        backgroundColor: !settings.lightTheme ? accentColor : 'transparent',
-                        borderColor: !settings.lightTheme ? accentColor : borderCol,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={{
-                        color: !settings.lightTheme ? '#fff' : textPrimary,
-                        fontWeight: '700',
-                      }}
-                    >
-                      Escuro Fosco
-                    </Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    delayPressIn={0}
-                    pressRetentionOffset={PRESS_RETENTION}
-                    onPress={() => onUpdateSettings({ lightTheme: true })}
-                    style={[
-                      styles.themeBtn,
-                      {
-                        backgroundColor: settings.lightTheme ? accentColor : 'transparent',
-                        borderColor: settings.lightTheme ? accentColor : borderCol,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={{
-                        color: settings.lightTheme ? '#fff' : textPrimary,
-                        fontWeight: '700',
-                      }}
-                    >
-                      Branco Fosco
-                    </Text>
-                  </TouchableOpacity>
                 </View>
               </View>
             </ScrollView>
@@ -1351,7 +1237,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                       {activeSample.title}
                     </Text>
                     <Text numberOfLines={1} style={{ color: 'rgba(245,246,248,0.68)', fontSize: 11.8, marginTop: 1 }}>
-                      {miniStyle.glassDistortion ? 'Distorção de vidro iOS ativa' : `Blur ${miniStyle.blur} • Fundo ${miniStyle.darkOpacity}%`}
+                      {miniStyle.glassDistortion
+                        ? t('iosDistortionActiveLabel')
+                        : t('blurAndDarkSummary', { blur: miniStyle.blur, dark: miniStyle.darkOpacity })}
                     </Text>
                   </View>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
@@ -1376,7 +1264,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
               {/* Save Current Configuration + Saved Custom Presets */}
               <View style={styles.hiddenTopRow}>
                 <Text style={[styles.secLabel, { color: textSecondary, marginBottom: 0 }]}>
-                  Estilos salvos & prontos
+                  {t('savedAndBuiltInStyles')}
                 </Text>
                 <TouchableOpacity
                   delayPressIn={0}
@@ -1388,7 +1276,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 >
                   <Save size={13} color="#ffffff" />
                   <Text style={{ color: '#ffffff', fontSize: 12, fontWeight: '800' }}>
-                    Salvar configuração
+                    {t('saveConfigBtn')}
                   </Text>
                 </TouchableOpacity>
               </View>
@@ -1403,7 +1291,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                   <TextInput
                     value={presetNameInput}
                     onChangeText={setPresetNameInput}
-                    placeholder="Nome do seu estilo (ex.: Meu vidro escuro)..."
+                    placeholder={t('presetNamePlaceholder')}
                     placeholderTextColor={textSecondary}
                     autoFocus
                     style={[
@@ -1420,7 +1308,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                       style={[styles.restoreChip, { borderColor: borderCol }]}
                     >
                       <Text style={{ color: textPrimary, fontSize: 12.5, fontWeight: '700' }}>
-                        Cancelar
+                        {t('cancel')}
                       </Text>
                     </TouchableOpacity>
                     <TouchableOpacity
@@ -1428,7 +1316,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                       style={[styles.restoreChip, { backgroundColor: accentColor, borderColor: accentColor }]}
                     >
                       <Text style={{ color: '#ffffff', fontSize: 12.5, fontWeight: '800' }}>
-                        Salvar agora
+                        {t('saveNowBtn')}
                       </Text>
                     </TouchableOpacity>
                   </View>
@@ -1481,25 +1369,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                     style={[styles.presetChip, { backgroundColor: cardBg, borderColor: borderCol }]}
                   >
                     <Text style={{ color: textPrimary, fontSize: 12.5, fontWeight: '700' }}>
-                      {p.label}
+                      {t(p.labelKey)}
                     </Text>
                   </TouchableOpacity>
                 ))}
               </View>
 
               {/* iOS Liquid Glass Distortion + Skip Arrows */}
-              <Text style={[styles.secLabel, { color: textSecondary }]}>Vidro & Controles</Text>
+              <Text style={[styles.secLabel, { color: textSecondary }]}>{t('glassAndControlsSec')}</Text>
               <View style={[styles.groupCard, { backgroundColor: cardBg, borderColor: borderCol }]}>
                 <View style={styles.itemRow}>
                   <View style={{ flex: 1, paddingRight: 10 }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                       <Sparkles size={15} color={accentColor} />
                       <Text style={[styles.itemTitle, { color: textPrimary }]}>
-                        Distorção de vidro (estilo iOS)
+                        {t('iosGlassDistortion')}
                       </Text>
                     </View>
                     <Text style={[styles.itemSub, { color: textSecondary }]}>
-                      Refração óptica Liquid Glass nas bordas em tempo real na GPU (120Hz)
+                      {t('iosGlassDistortionSub')}
                     </Text>
                   </View>
                   <Switch
@@ -1513,7 +1401,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 {miniStyle.glassDistortion && (
                   <View style={{ borderTopWidth: 1, borderTopColor: borderCol }}>
                     <SmoothSlider
-                      label="Intensidade da distorção"
+                      label={t('distortionStrengthLabel')}
                       valueLabel={`${Math.round((miniStyle.distortionStrength ?? 1) * 100)}%`}
                       value={miniStyle.distortionStrength ?? 1}
                       min={0.4}
@@ -1530,10 +1418,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 <View style={[styles.itemRow, { borderTopWidth: 1, borderTopColor: borderCol }]}>
                   <View style={{ flex: 1, paddingRight: 10 }}>
                     <Text style={[styles.itemTitle, { color: textPrimary }]}>
-                      Setas de avançar e voltar no Mini-Player
+                      {t('miniSkipArrows')}
                     </Text>
                     <Text style={[styles.itemSub, { color: textSecondary }]}>
-                      Exibe botões &lt; e &gt; ao lado do Play (reflete ao vivo acima)
+                      {t('miniSkipArrowsSub')}
                     </Text>
                   </View>
                   <Switch
@@ -1545,11 +1433,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 </View>
               </View>
 
-              {/* Geometry & Glass Sliders (SmoothSlider — vertical-scroll-safe + damped tap!) */}
-              <Text style={[styles.secLabel, { color: textSecondary }]}>Tamanho & Aparência</Text>
+              {/* Geometry & Glass Sliders */}
+              <Text style={[styles.secLabel, { color: textSecondary }]}>{t('sizeAndLookSec')}</Text>
               <View style={[styles.groupCard, { backgroundColor: cardBg, borderColor: borderCol }]}>
                 <SmoothSlider
-                  label="Altura"
+                  label={t('sliderHeight')}
                   valueLabel={`${miniStyle.height} px`}
                   value={miniStyle.height}
                   min={54}
@@ -1562,7 +1450,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 />
                 <View style={{ borderTopWidth: 1, borderTopColor: borderCol }}>
                   <SmoothSlider
-                    label="Arredondamento"
+                    label={t('sliderRadius')}
                     valueLabel={`${miniStyle.radius} px`}
                     value={miniStyle.radius}
                     min={12}
@@ -1576,7 +1464,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 </View>
                 <View style={{ borderTopWidth: 1, borderTopColor: borderCol }}>
                   <SmoothSlider
-                    label="Margem lateral"
+                    label={t('sliderMarginX')}
                     valueLabel={`${miniStyle.marginX} px`}
                     value={miniStyle.marginX}
                     min={4}
@@ -1590,7 +1478,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 </View>
                 <View style={{ borderTopWidth: 1, borderTopColor: borderCol }}>
                   <SmoothSlider
-                    label="Desfoque (Blur)"
+                    label={t('sliderBlur')}
                     valueLabel={`${miniStyle.blur}`}
                     value={miniStyle.blur}
                     min={0}
@@ -1604,7 +1492,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 </View>
                 <View style={{ borderTopWidth: 1, borderTopColor: borderCol }}>
                   <SmoothSlider
-                    label="Força da cor (gradiente)"
+                    label={t('sliderGradient')}
                     valueLabel={`${miniStyle.gradientOpacity}%`}
                     value={miniStyle.gradientOpacity}
                     min={0}
@@ -1618,7 +1506,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 </View>
                 <View style={{ borderTopWidth: 1, borderTopColor: borderCol }}>
                   <SmoothSlider
-                    label="Fundo escuro"
+                    label={t('sliderDarkBg')}
                     valueLabel={`${miniStyle.darkOpacity}%`}
                     value={miniStyle.darkOpacity}
                     min={0}
@@ -1632,7 +1520,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 </View>
                 <View style={{ borderTopWidth: 1, borderTopColor: borderCol }}>
                   <SmoothSlider
-                    label="Borda de vidro"
+                    label={t('sliderGlassBorder')}
                     valueLabel={`${miniStyle.borderOpacity}%`}
                     value={miniStyle.borderOpacity}
                     min={0}
@@ -1646,7 +1534,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 </View>
                 <View style={{ borderTopWidth: 1, borderTopColor: borderCol }}>
                   <SmoothSlider
-                    label="Brilho de vidro"
+                    label={t('sliderGlassSheen')}
                     valueLabel={`${miniStyle.sheenOpacity}%`}
                     value={miniStyle.sheenOpacity}
                     min={0}
@@ -1666,24 +1554,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 style={[styles.resetFullBtn, { backgroundColor: cardBg, borderColor: borderCol }]}
               >
                 <Text style={{ color: accentColor, fontSize: 13.5, fontWeight: '800' }}>
-                  Restaurar padrão do Mini-Player
+                  {t('resetMiniPlayerBtn')}
                 </Text>
               </TouchableOpacity>
             </ScrollView>
           ) : subView === 'playback' ? (
-            /* ================= REPRODUÇÃO CATEGORY ================= */
+            /* ================= PLAYBACK CATEGORY ================= */
             <ScrollView
               contentContainerStyle={styles.scroll}
               showsVerticalScrollIndicator={false}
               overScrollMode="never"
             >
-              <Text style={[styles.secLabel, { color: textSecondary }]}>Áudio & Transição</Text>
+              <Text style={[styles.secLabel, { color: textSecondary }]}>{t('audioAndTransitionSec')}</Text>
               <View style={[styles.groupCard, { backgroundColor: cardBg, borderColor: borderCol }]}>
-                {/* Crossfade as SmoothSlider! */}
                 <SmoothSlider
-                  label="Fading cruzado"
-                  subtitle="Mistura suavemente o final de uma música com o início da próxima"
-                  valueLabel={settings.crossfadeSec === 0 ? 'Off' : `${settings.crossfadeSec}s`}
+                  label={t('crossfadeLabel')}
+                  subtitle={t('crossfadeSub')}
+                  valueLabel={settings.crossfadeSec === 0 ? t('off') : `${settings.crossfadeSec}s`}
                   value={settings.crossfadeSec}
                   min={0}
                   max={12}
@@ -1697,7 +1584,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
 
                 <View style={[styles.itemRow, { borderTopWidth: 1, borderTopColor: borderCol }]}>
                   <Text style={[styles.itemTitle, { color: textPrimary }]}>
-                    Velocidade de reprodução
+                    {t('playbackSpeedLabel')}
                   </Text>
                   <View style={styles.stepRow}>
                     {renderStepperBtn('-', settings.playbackSpeed <= 0.5, () =>
@@ -1709,7 +1596,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                       })
                     )}
                     <Text style={[styles.stepVal, { color: accentColor }]}>
-                      {settings.playbackSpeed.toFixed(1).replace('.', ',')}x
+                      {lang === 'pt'
+                        ? `${settings.playbackSpeed.toFixed(1).replace('.', ',')}x`
+                        : `${settings.playbackSpeed.toFixed(1)}x`}
                     </Text>
                     {renderStepperBtn('+', settings.playbackSpeed >= 2.0, () =>
                       onUpdateSettings({
@@ -1724,7 +1613,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
 
                 <View style={[styles.itemRow, { borderTopWidth: 1, borderTopColor: borderCol }]}>
                   <Text style={[styles.itemTitle, { color: textPrimary, flex: 1 }]}>
-                    Ignorar silêncio entre as faixas
+                    {t('skipSilenceLabel')}
                   </Text>
                   <Switch
                     value={settings.skipSilence}
@@ -1736,7 +1625,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
 
                 <View style={[styles.itemRow, { borderTopWidth: 1, borderTopColor: borderCol }]}>
                   <Text style={[styles.itemTitle, { color: textPrimary, flex: 1 }]}>
-                    Controlar música na tela de bloqueio
+                    {t('lockScreenControlsLabel')}
                   </Text>
                   <Switch
                     value={settings.lockScreenControls}
@@ -1747,7 +1636,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 </View>
               </View>
 
-              <Text style={[styles.secLabel, { color: textSecondary }]}>Fila</Text>
+              <Text style={[styles.secLabel, { color: textSecondary }]}>{t('queueSec')}</Text>
               <View style={[styles.groupCard, { backgroundColor: cardBg, borderColor: borderCol }]}>
                 <TouchableOpacity
                   delayPressIn={0}
@@ -1758,7 +1647,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                   <ListMusic size={18} color={textSecondary} />
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.itemTitle, { color: textPrimary }]}>
-                      Configurações de fila
+                      {t('queueSettingsLabel')}
                     </Text>
                     <Text style={[styles.itemSub, { color: accentColor }]}>{queueSummary}</Text>
                   </View>
@@ -1768,10 +1657,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 <View style={[styles.itemRow, { borderTopWidth: 1, borderTopColor: borderCol }]}>
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.itemTitle, { color: textPrimary }]}>
-                      Não permitir músicas duplicadas
+                      {t('noDuplicatesLabel')}
                     </Text>
                     <Text style={[styles.itemSub, { color: textSecondary }]}>
-                      Evita faixas repetidas na fila
+                      {t('noDuplicatesSub')}
                     </Text>
                   </View>
                   <Switch
@@ -1790,9 +1679,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
               showsVerticalScrollIndicator={false}
               overScrollMode="never"
             >
-              <Text style={[styles.secLabel, { color: textSecondary }]}>Modo de reprodução</Text>
+              <Text style={[styles.secLabel, { color: textSecondary }]}>{t('playbackModeSec')}</Text>
               <View style={[styles.groupCard, { backgroundColor: cardBg, borderColor: borderCol }]}>
-                {QUEUE_OPTIONS.map((opt, idx) => {
+                {QUEUE_OPTION_KEYS.map((opt, idx) => {
                   const selected = settings.queueMode === opt.id;
                   return (
                     <TouchableOpacity
@@ -1804,7 +1693,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                       ]}
                     >
                       <Text style={[styles.itemTitle, { color: textPrimary, flex: 1 }]}>
-                        {opt.label}
+                        {t(opt.labelKey)}
                       </Text>
                       <View
                         style={[
@@ -1832,15 +1721,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 <View style={styles.emptyHidden}>
                   <Clock size={40} color={textSecondary} />
                   <Text style={[styles.itemTitle, { color: textPrimary }]}>
-                    Histórico vazio
+                    {t('historyEmptyTitle')}
                   </Text>
                   <Text style={[styles.itemSub, { color: textSecondary, textAlign: 'center' }]}>
-                    As músicas que você ouvir offline ou no Explorar aparecerão registradas aqui em ordem cronológica.
+                    {t('historyEmptySub')}
                   </Text>
                 </View>
               ) : (
                 groupedHistory.map((group) => (
-                  <View key={group.label}>
+                  <View key={group.key}>
                     <Text style={[styles.secLabel, { color: textSecondary }]}>
                       {group.label} ({group.items.length})
                     </Text>
@@ -1879,7 +1768,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                             </Text>
                             <Text style={{ color: textSecondary, fontSize: 11, marginTop: 1, opacity: 0.78 }}>
                               {formatHistoryClock(entry.playedAt)}
-                              {entry.track.isOnline ? ' • Online' : ''}
+                              {entry.track.isOnline ? ` • ${t('online')}` : ''}
                             </Text>
                           </View>
                           {onRemoveHistoryEntry && (
@@ -1902,21 +1791,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
               )}
             </ScrollView>
           ) : subView === 'artists_cat' ? (
-            /* ================= CANTORES CATEGORY ================= */
+            /* ================= ARTISTS CATEGORY ================= */
             <ScrollView
               contentContainerStyle={styles.scroll}
               showsVerticalScrollIndicator={false}
               overScrollMode="never"
             >
-              <Text style={[styles.secLabel, { color: textSecondary }]}>Exibição & Filtros</Text>
+              <Text style={[styles.secLabel, { color: textSecondary }]}>{t('displayAndFiltersSec')}</Text>
               <View style={[styles.groupCard, { backgroundColor: cardBg, borderColor: borderCol }]}>
                 <View style={styles.itemRow}>
                   <View style={{ flex: 1, paddingRight: 10 }}>
                     <Text style={[styles.itemTitle, { color: textPrimary }]}>
-                      Mínimo de músicas para aparecer
+                      {t('minTracksArtistLabel')}
                     </Text>
                     <Text style={[styles.itemSub, { color: textSecondary }]}>
-                      Oculta participações isoladas da aba Cantores
+                      {t('minTracksArtistSub')}
                     </Text>
                   </View>
                   <View style={styles.stepRow}>
@@ -1935,10 +1824,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 <View style={[styles.itemRow, { borderTopWidth: 1, borderTopColor: borderCol }]}>
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.itemTitle, { color: textPrimary }]}>
-                      Ocultar beatmakers e gravadoras
+                      {t('hideBeatmakersLabel')}
                     </Text>
                     <Text style={[styles.itemSub, { color: textSecondary }]}>
-                      Filtra automaticamente produtores, selos e créditos só de feat
+                      {t('hideBeatmakersSub')}
                     </Text>
                   </View>
                   <Switch
@@ -1952,10 +1841,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 <View style={[styles.itemRow, { borderTopWidth: 1, borderTopColor: borderCol }]}>
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.itemTitle, { color: textPrimary }]}>
-                      Buscar fotos do perfil no YouTube
+                      {t('fetchYtArtistPhotosLabel')}
                     </Text>
                     <Text style={[styles.itemSub, { color: textSecondary }]}>
-                      Usa a foto oficial do canal quando houver internet
+                      {t('fetchYtArtistPhotosSub')}
                     </Text>
                   </View>
                   <Switch
@@ -1967,7 +1856,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 </View>
               </View>
 
-              <Text style={[styles.secLabel, { color: textSecondary }]}>Gerenciamento</Text>
+              <Text style={[styles.secLabel, { color: textSecondary }]}>{t('managementSec')}</Text>
               <View style={[styles.groupCard, { backgroundColor: cardBg, borderColor: borderCol }]}>
                 <TouchableOpacity
                   delayPressIn={0}
@@ -1977,12 +1866,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 >
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.itemTitle, { color: textPrimary }]}>
-                      Cantores ocultos manualmente
+                      {t('hiddenArtistsManual')}
                     </Text>
                     <Text style={[styles.itemSub, { color: accentColor }]}>
                       {hiddenArtistEntries.length === 0
-                        ? 'Nenhum oculto'
-                        : `${hiddenArtistEntries.length} cantor(es) oculto(s)`}
+                        ? t('noneHidden')
+                        : t('hiddenArtistsCount', { count: hiddenArtistEntries.length })}
                     </Text>
                   </View>
                   <ChevronRight size={18} color={textSecondary} />
@@ -1996,101 +1885,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 >
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.itemTitle, { color: textPrimary }]}>
-                      Cantores mesclados
+                      {t('mergedArtistsTitle')}
                     </Text>
                     <Text style={[styles.itemSub, { color: accentColor }]}>
                       {mergedArtistEntries.length === 0
-                        ? 'Nenhuma fusão ativa'
-                        : `${mergedArtistEntries.length} fusão(ões) — toque para desfazer`}
+                        ? t('noActiveMerges')
+                        : t('activeMergesCount', { count: mergedArtistEntries.length })}
                     </Text>
                   </View>
                   <ChevronRight size={18} color={textSecondary} />
                 </TouchableOpacity>
-              </View>
-
-              {/* Updates & Version Card */}
-              <Text style={[styles.secLabel, { color: textSecondary }]}>Atualizações & Versão</Text>
-              <View style={[styles.groupCard, { backgroundColor: cardBg, borderColor: borderCol }]}>
-                <TouchableOpacity
-                  delayPressIn={0}
-                  disabled={updateCheckBusy || updateDownloadPct !== null}
-                  onPress={() => {
-                    if (pendingApkPath && onInstallPendingApk) {
-                      onInstallPendingApk();
-                    } else if (availableUpdate?.hasUpdate && onInstallUpdate) {
-                      onInstallUpdate();
-                    } else {
-                      onCheckUpdateManual?.();
-                    }
-                  }}
-                  style={styles.catRow}
-                >
-                  <View style={[styles.catIconWrap, { backgroundColor: `rgba(${ar},${ag},${ab},0.16)` }]}>
-                    {updateCheckBusy || updateDownloadPct !== null ? (
-                      <ActivityIndicator size="small" color={accentColor} />
-                    ) : (
-                      <ArrowDownCircle size={20} color={availableUpdate?.hasUpdate ? accentColor : textPrimary} />
-                    )}
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.catTitle, { color: textPrimary }]}>
-                      {pendingApkPath
-                        ? 'Instalar atualização baixada'
-                        : updateDownloadPct !== null
-                          ? `Baixando atualização (${updateDownloadPct}%)...`
-                          : availableUpdate?.hasUpdate
-                            ? `Atualizar para v${availableUpdate.latestVersion}`
-                            : 'Checar atualizações no GitHub'}
-                    </Text>
-                    <Text numberOfLines={2} style={[styles.itemSub, { color: availableUpdate?.hasUpdate ? accentColor : textSecondary }]}>
-                      {updateStatusText || `Versão atual: Potlyfy v${appVersion} (${appAbiLabel})`}
-                    </Text>
-                    {updateDownloadPct !== null && (
-                      <View
-                        style={{
-                          height: 4,
-                          borderRadius: 99,
-                          backgroundColor: borderCol,
-                          overflow: 'hidden',
-                          marginTop: 7,
-                        }}
-                      >
-                        <View
-                          style={{
-                            width: `${Math.max(4, Math.min(100, updateDownloadPct))}%`,
-                            height: '100%',
-                            backgroundColor: accentColor,
-                          }}
-                        />
-                      </View>
-                    )}
-                  </View>
-                  {!updateCheckBusy && updateDownloadPct === null && (
-                    <ChevronRight size={18} color={textSecondary} />
-                  )}
-                </TouchableOpacity>
-
-                <View style={[styles.itemRow, { borderTopWidth: 1, borderTopColor: borderCol }]}>
-                  <View style={{ flex: 1, paddingRight: 10 }}>
-                    <Text style={[styles.itemTitle, { color: textPrimary }]}>
-                      Checar atualizações ao abrir
-                    </Text>
-                    <Text style={[styles.itemSub, { color: textSecondary }]}>
-                      Avisa quando sair versão nova no GitHub
-                    </Text>
-                  </View>
-                  <Switch
-                    value={!settings.autoUpdateCheckDisabled}
-                    onValueChange={(v) =>
-                      onUpdateSettings({
-                        autoUpdateCheckDisabled: !v,
-                        ...(v ? { ignoredUpdateVersion: '' } : {}),
-                      })
-                    }
-                    thumbColor="#ffffff"
-                    trackColor={{ false: 'rgba(140,145,160,0.34)', true: accentColor }}
-                  />
-                </View>
               </View>
             </ScrollView>
           ) : subView === 'hidden_artists' ? (
@@ -2103,21 +1907,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
               {hiddenArtistEntries.length === 0 ? (
                 <View style={styles.emptyHidden}>
                   <Text style={[styles.itemTitle, { color: textPrimary }]}>
-                    Nenhum cantor oculto manualmente
+                    {t('emptyHiddenArtistsTitle')}
                   </Text>
                   <Text style={[styles.itemSub, { color: textSecondary, textAlign: 'center' }]}>
-                    Você pode ocultar qualquer cantor tocando nos 3 pontinhos dele na aba Cantores.
+                    {t('emptyHiddenArtistsSub')}
                   </Text>
                 </View>
               ) : (
                 <>
                   <View style={styles.hiddenTopRow}>
                     <Text style={[styles.secLabel, { color: textSecondary, marginBottom: 0 }]}>
-                      {hiddenArtistEntries.length} oculto(s)
+                      {t('hiddenArtistsCount', { count: hiddenArtistEntries.length })}
                     </Text>
                     <TouchableOpacity onPress={() => onUpdateSettings({ hiddenArtists: {} })}>
                       <Text style={{ color: accentColor, fontSize: 13, fontWeight: '800' }}>
-                        Restaurar todos
+                        {t('restoreAll')}
                       </Text>
                     </TouchableOpacity>
                   </View>
@@ -2146,7 +1950,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                           ]}
                         >
                           <Text style={{ color: accentColor, fontSize: 12.5, fontWeight: '800' }}>
-                            Mostrar
+                            {t('showBtn')}
                           </Text>
                         </TouchableOpacity>
                       </View>
@@ -2165,21 +1969,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
               {mergedArtistEntries.length === 0 ? (
                 <View style={styles.emptyHidden}>
                   <Text style={[styles.itemTitle, { color: textPrimary }]}>
-                    Nenhuma fusão de cantores
+                    {t('emptyMergedArtistsTitle')}
                   </Text>
                   <Text style={[styles.itemSub, { color: textSecondary, textAlign: 'center' }]}>
-                    Quando você fundir dois cantores pelos 3 pontinhos, eles aparecerão aqui caso queira desfazer.
+                    {t('emptyMergedArtistsSub')}
                   </Text>
                 </View>
               ) : (
                 <>
                   <View style={styles.hiddenTopRow}>
                     <Text style={[styles.secLabel, { color: textSecondary, marginBottom: 0 }]}>
-                      {mergedArtistEntries.length} fusão(ões)
+                      {t('activeMergesCount', { count: mergedArtistEntries.length })}
                     </Text>
                     <TouchableOpacity onPress={() => onUpdateSettings({ artistAliases: {} })}>
                       <Text style={{ color: accentColor, fontSize: 13, fontWeight: '800' }}>
-                        Desfazer todas
+                        {t('undoAll')}
                       </Text>
                     </TouchableOpacity>
                   </View>
@@ -2199,7 +2003,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                             {srcKey}
                           </Text>
                           <Text numberOfLines={1} style={[styles.itemSub, { color: textSecondary }]}>
-                            Mesclado em: {targetKey}
+                            {t('mergedIntoLabel', { target: targetKey })}
                           </Text>
                         </View>
                         <TouchableOpacity
@@ -2210,7 +2014,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                           ]}
                         >
                           <Text style={{ color: accentColor, fontSize: 12.5, fontWeight: '800' }}>
-                            Desfazer
+                            {t('undoBtn')}
                           </Text>
                         </TouchableOpacity>
                       </View>
@@ -2220,13 +2024,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
               )}
             </ScrollView>
           ) : subView === 'library_cat' ? (
-            /* ================= BIBLIOTECA & DOWNLOADS CATEGORY ================= */
+            /* ================= LIBRARY & DOWNLOADS CATEGORY ================= */
             <ScrollView
               contentContainerStyle={styles.scroll}
               showsVerticalScrollIndicator={false}
               overScrollMode="never"
             >
-              <Text style={[styles.secLabel, { color: textSecondary }]}>Organização</Text>
+              <Text style={[styles.secLabel, { color: textSecondary }]}>{t('organizationSec')}</Text>
               <View style={[styles.groupCard, { backgroundColor: cardBg, borderColor: borderCol }]}>
                 <TouchableOpacity
                   delayPressIn={0}
@@ -2237,12 +2041,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                   <Copy size={18} color={duplicateGroups.length > 0 ? accentColor : textSecondary} />
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.itemTitle, { color: textPrimary }]}>
-                      Verificar músicas repetidas
+                      {t('checkDuplicatesLabel')}
                     </Text>
                     <Text style={[styles.itemSub, { color: duplicateGroups.length > 0 ? accentColor : textSecondary }]}>
                       {duplicateGroups.length === 0
-                        ? 'Nenhuma música repetida detectada'
-                        : `${duplicateGroups.length} grupo(s) com duplicadas — toque para revisar`}
+                        ? t('noDuplicatesDetected')
+                        : t('duplicatesDetectedCount', { count: duplicateGroups.length })}
                     </Text>
                   </View>
                   <ChevronRight size={18} color={textSecondary} />
@@ -2260,27 +2064,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                   <FolderSync size={18} color={textSecondary} />
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.itemTitle, { color: textPrimary }]}>
-                      Reescanear pastas locais
+                      {t('rescanFoldersLabel')}
                     </Text>
                     <Text style={[styles.itemSub, { color: textSecondary }]}>
-                      Sincroniza arquivos de música salvos no dispositivo
+                      {t('rescanFoldersSub')}
                     </Text>
                   </View>
                   <ChevronRight size={18} color={textSecondary} />
                 </TouchableOpacity>
               </View>
 
-              <Text style={[styles.secLabel, { color: textSecondary }]}>Downloads Offline</Text>
+              <Text style={[styles.secLabel, { color: textSecondary }]}>{t('offlineDownloadsSec')}</Text>
               <View style={[styles.groupCard, { backgroundColor: cardBg, borderColor: borderCol }]}>
                 <View style={styles.itemRow}>
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.itemTitle, { color: textPrimary }]}>
-                      Formato de download
+                      {t('downloadFormatLabel')}
                     </Text>
                     <Text style={[styles.itemSub, { color: textSecondary }]}>
                       {settings.downloadFormat === 'mp3'
-                        ? 'MP3 universal (compatível com qualquer aparelho)'
-                        : 'M4A nativo (até 5x mais rápido, mantém capas e metadados)'}
+                        ? t('downloadFormatMp3Desc')
+                        : t('downloadFormatM4aDesc')}
                     </Text>
                   </View>
                 </View>
@@ -2306,7 +2110,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                         fontWeight: '700',
                       }}
                     >
-                      M4A Rápido
+                      {t('fmtM4aFastLabel')}
                     </Text>
                   </TouchableOpacity>
 
@@ -2330,7 +2134,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                         fontWeight: '700',
                       }}
                     >
-                      MP3 Universal
+                      {t('fmtMp3UniversalLabel')}
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -2350,14 +2154,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 >
                   <View style={{ flex: 1, paddingRight: 10 }}>
                     <Text style={[styles.itemTitle, { color: textPrimary }]}>
-                      Procurar links das músicas salvas
+                      {t('scanLinksLabel')}
                     </Text>
                     <Text numberOfLines={2} style={[styles.itemSub, { color: textSecondary }]}>
                       {linkScanState?.running
-                        ? `Buscando ${linkScanState.done}/${linkScanState.total} (${linkScanState.found} encontrado(s))${linkScanState.currentTitle ? ` • ${linkScanState.currentTitle}` : ''}`
+                        ? t('scanLinksRunning', {
+                            done: linkScanState.done,
+                            total: linkScanState.total,
+                            found: linkScanState.found,
+                            cur: linkScanState.currentTitle ? ` • ${linkScanState.currentTitle}` : '',
+                          })
                         : missingLinksCount === 0
-                          ? 'Todas as músicas já possuem link do YouTube Music salvo'
-                          : `${missingLinksCount} música(s) sem link — busca em segundo plano`}
+                          ? t('scanLinksAllDone')
+                          : t('scanLinksMissing', { count: missingLinksCount })}
                     </Text>
                     {linkScanState?.running && linkScanState.total > 0 && (
                       <View
@@ -2387,7 +2196,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                       ]}
                     >
                       <Text style={{ color: '#ff6b6b', fontSize: 12, fontWeight: '800' }}>
-                        Parar
+                        {t('stopBtn')}
                       </Text>
                     </View>
                   ) : (
@@ -2404,10 +2213,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 >
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.itemTitle, { color: textPrimary }]}>
-                      Atualizar yt-dlp integrado
+                      {t('updateYtDlpLabel')}
                     </Text>
                     <Text style={[styles.itemSub, { color: textSecondary }]}>
-                      {ytDlpMsg || 'Mantém os downloads do YouTube Music sempre funcionando'}
+                      {ytDlpMsg || t('updateYtDlpSub')}
                     </Text>
                   </View>
                   {updatingYtDlp ? (
@@ -2416,6 +2225,55 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                     <RefreshCw size={18} color={accentColor} />
                   )}
                 </TouchableOpacity>
+              </View>
+            </ScrollView>
+          ) : subView === 'language' ? (
+            /* ================= LANGUAGE SUBVIEW ================= */
+            <ScrollView
+              contentContainerStyle={styles.scroll}
+              showsVerticalScrollIndicator={false}
+              overScrollMode="never"
+            >
+              <Text style={[styles.secLabel, { color: textSecondary }]}>{t('languageSectionTitle')}</Text>
+              <View style={[styles.groupCard, { backgroundColor: cardBg, borderColor: borderCol }]}>
+                {(
+                  [
+                    { id: 'en' as AppLanguage, title: 'English', sub: 'Default • Full English interface' },
+                    { id: 'pt' as AppLanguage, title: 'Português (Brasil)', sub: 'Interface completa em Português' },
+                  ]
+                ).map((opt, idx) => {
+                  const selected = lang === opt.id;
+                  return (
+                    <TouchableOpacity
+                      key={opt.id}
+                      delayPressIn={0}
+                      onPress={() => onUpdateSettings({ language: opt.id })}
+                      style={[
+                        styles.itemRow,
+                        idx > 0 && { borderTopWidth: 1, borderTopColor: borderCol },
+                      ]}
+                    >
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.itemTitle, { color: textPrimary }]}>
+                          {opt.title}
+                        </Text>
+                        <Text style={[styles.itemSub, { color: textSecondary }]}>
+                          {opt.sub}
+                        </Text>
+                      </View>
+                      <View
+                        style={[
+                          styles.radioOuter,
+                          { borderColor: selected ? accentColor : textSecondary },
+                        ]}
+                      >
+                        {selected && (
+                          <View style={[styles.radioInner, { backgroundColor: accentColor }]} />
+                        )}
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })}
               </View>
             </ScrollView>
           ) : subView === 'duplicates' ? (
@@ -2429,20 +2287,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 <View style={styles.emptyHidden}>
                   <Check size={40} color={accentColor} />
                   <Text style={[styles.itemTitle, { color: textPrimary, textAlign: 'center' }]}>
-                    Nenhuma música repetida encontrada
+                    {t('dupEmptyTitle')}
                   </Text>
                   <Text style={[styles.itemSub, { color: textSecondary, textAlign: 'center', marginTop: 4 }]}>
-                    Sua biblioteca está limpa! Verificamos links do YouTube, títulos (mesmo com Visualizer/Video/MP3 vs M4A), artistas, capas e duração.
+                    {t('dupEmptySub')}
                   </Text>
                 </View>
               ) : (
                 <>
                   <View style={[styles.groupCard, { backgroundColor: cardBg, borderColor: borderCol, padding: 14, gap: 10 }]}>
                     <Text style={[styles.itemTitle, { color: textPrimary }]}>
-                      {duplicateGroups.length} grupo(s) com arquivos repetidos
+                      {t('dupGroupsFoundTitle', { count: duplicateGroups.length })}
                     </Text>
                     <Text style={[styles.itemSub, { color: textSecondary }]}>
-                      Ao apagar uma cópia repetida, todas as playlists que usavam ela passam a apontar automaticamente para a cópia mantida — nenhuma playlist perde música.
+                      {t('dupGroupsFoundSub')}
                     </Text>
                     <TouchableOpacity
                       disabled={cleaningDups}
@@ -2453,12 +2311,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                           0
                         );
                         Alert.alert(
-                          'Limpar todas as repetidas',
-                          `Apagar ${redundantCount} arquivo(s) duplicado(s) do aparelho mantendo automaticamente a melhor cópia de cada música? Suas playlists continuarão intactas.`,
+                          t('dupCleanAllTitle'),
+                          t('dupCleanAllMsg', { count: redundantCount }),
                           [
-                            { text: 'Cancelar', style: 'cancel' },
+                            { text: t('cancel'), style: 'cancel' },
                             {
-                              text: 'Limpar agora',
+                              text: t('dupCleanNowBtn'),
                               style: 'destructive',
                               onPress: async () => {
                                 if (!onCleanAllDuplicates) return;
@@ -2466,8 +2324,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                                 try {
                                   const removed = await onCleanAllDuplicates();
                                   Alert.alert(
-                                    'Limpeza concluída',
-                                    `${removed} arquivo(s) duplicado(s) removido(s) com segurança.`
+                                    t('dupCleanDoneTitle'),
+                                    t('dupCleanDoneMsg', { count: removed })
                                   );
                                 } finally {
                                   setCleaningDups(false);
@@ -2488,7 +2346,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                         <Trash2 size={15} color="#ffffff" />
                       )}
                       <Text style={{ color: '#ffffff', fontSize: 13.5, fontWeight: '800' }}>
-                        {cleaningDups ? 'Limpando...' : 'Limpar todas (manter melhores)'}
+                        {cleaningDups ? t('dupCleaningBtn') : t('dupCleanAllBtnLabel')}
                       </Text>
                     </TouchableOpacity>
                   </View>
@@ -2503,7 +2361,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                         <View style={[styles.dupGroupHeader, { borderBottomColor: borderCol }]}>
                           <Copy size={14} color={accentColor} />
                           <Text numberOfLines={1} style={{ color: accentColor, fontSize: 12, fontWeight: '800', flex: 1 }}>
-                            {group.reason} • {group.entries.length} cópias
+                            {group.reason} • {group.entries.length} {t('copyPlural')}
                           </Text>
                         </View>
                         {group.entries.map((entry, idx) => {
@@ -2538,7 +2396,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                                   {entry.isRecommendedKeep && (
                                     <View style={[styles.dupBestBadge, { backgroundColor: `rgba(${ar},${ag},${ab},0.22)` }]}>
                                       <Text style={{ color: accentColor, fontSize: 10, fontWeight: '800' }}>
-                                        Melhor
+                                        {t('best')}
                                       </Text>
                                     </View>
                                   )}
@@ -2548,7 +2406,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                                   {entry.track.durationSec > 0 ? ` • ${formatTime(entry.track.durationSec)}` : ''}
                                 </Text>
                                 <Text numberOfLines={1} style={{ color: textSecondary, fontSize: 11, marginTop: 2, opacity: 0.85 }}>
-                                  {`${entry.extension} • ${entry.folderName}${entry.playlistNames.length > 0 ? ` • Em: ${entry.playlistNames.join(', ')}` : ' • Fora de playlists'}`}
+                                  {`${entry.extension} • ${entry.folderName} • ${
+                                    entry.playlistNames.length > 0
+                                      ? t('dupInPlaylists', { names: entry.playlistNames.join(', ') })
+                                      : t('dupOutsidePlaylists')
+                                  }`}
                                 </Text>
                               </View>
                               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -2566,12 +2428,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                                   disabled={cleaningDups}
                                   onPress={() => {
                                     Alert.alert(
-                                      'Remover cópia repetida',
-                                      `Apagar "${entry.track.title}" (${entry.extension} em ${entry.folderName}) do aparelho e manter "${keepFallback.title}"?`,
+                                      t('dupRemoveTitle'),
+                                      t('dupRemoveMsg', {
+                                        title: entry.track.title,
+                                        ext: entry.extension,
+                                        folder: entry.folderName,
+                                        keep: keepFallback.title,
+                                      }),
                                       [
-                                        { text: 'Cancelar', style: 'cancel' },
+                                        { text: t('cancel'), style: 'cancel' },
                                         {
-                                          text: 'Apagar cópia',
+                                          text: t('dupRemoveConfirm'),
                                           style: 'destructive',
                                           onPress: () => {
                                             onDeleteDuplicateCopy?.(entry.track, keepFallback);
@@ -2605,12 +2472,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 <View style={styles.itemRow}>
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.itemTitle, { color: textPrimary }]}>
-                      Rodar diagnóstico em tempo real
+                      {t('diagRunLiveLabel')}
                     </Text>
                     <Text style={[styles.itemSub, { color: textSecondary }]}>
                       {settings.diagnosticsEnabled
-                        ? 'Ativo — medindo online, troca de faixa, cores e fila'
-                        : 'Desligado (zero uso de CPU/memória)'}
+                        ? t('diagRunLiveOn')
+                        : t('diagRunLiveOff')}
                     </Text>
                   </View>
                   <Switch
@@ -2631,10 +2498,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 >
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.itemTitle, { color: textPrimary }]}>
-                      Atualizar medições agora
+                      {t('diagRefreshNow')}
                     </Text>
                     <Text style={[styles.itemSub, { color: textSecondary }]}>
-                      Mede FPS real (1s), heap Java/Nativo e caches do disco
+                      {t('diagRefreshSub')}
                     </Text>
                   </View>
                   {diagLoading ? (
@@ -2645,58 +2512,58 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 </TouchableOpacity>
               </View>
 
-              <Text style={[styles.secLabel, { color: textSecondary }]}>Resumo do Motor</Text>
+              <Text style={[styles.secLabel, { color: textSecondary }]}>{t('diagEngineSummary')}</Text>
               <View style={[styles.groupCard, { backgroundColor: cardBg, borderColor: borderCol }]}>
                 <View style={styles.itemRow}>
-                  <Text style={[styles.itemTitle, { color: textPrimary, flex: 1 }]}>FPS medido</Text>
+                  <Text style={[styles.itemTitle, { color: textPrimary, flex: 1 }]}>{t('diagFpsMeasured')}</Text>
                   <Text style={{ color: accentColor, fontWeight: '800', fontSize: 13.5 }}>
-                    {fpsSample !== null ? `${fpsSample} fps` : 'Medindo...'}
+                    {fpsSample !== null ? `${fpsSample} fps` : t('diagMeasuring')}
                   </Text>
                 </View>
                 <View style={[styles.itemRow, { borderTopWidth: 1, borderTopColor: borderCol }]}>
-                  <Text style={[styles.itemTitle, { color: textPrimary, flex: 1 }]}>Abertura das playlists</Text>
+                  <Text style={[styles.itemTitle, { color: textPrimary, flex: 1 }]}>{t('diagBootOpen')}</Text>
                   <Text style={{ color: textPrimary, fontWeight: '700', fontSize: 13 }}>
                     {perfSnap.bootReadyMs !== null ? `${perfSnap.bootReadyMs} ms` : '--'}
                   </Text>
                 </View>
                 <View style={[styles.itemRow, { borderTopWidth: 1, borderTopColor: borderCol }]}>
                   <View style={{ flex: 1 }}>
-                    <Text style={[styles.itemTitle, { color: textPrimary }]}>Último scan local</Text>
+                    <Text style={[styles.itemTitle, { color: textPrimary }]}>{t('diagLastScan')}</Text>
                     <Text style={[styles.itemSub, { color: textSecondary }]}>
                       {perfSnap.lastScanSummary}
                     </Text>
                   </View>
                 </View>
                 <View style={[styles.itemRow, { borderTopWidth: 1, borderTopColor: borderCol }]}>
-                  <Text style={[styles.itemTitle, { color: textPrimary, flex: 1 }]}>Worker de streaming</Text>
+                  <Text style={[styles.itemTitle, { color: textPrimary, flex: 1 }]}>{t('diagStreamWorker')}</Text>
                   <Text style={{ color: nativeStats?.streamWorkerWarm ? accentColor : textSecondary, fontWeight: '800', fontSize: 12.5 }}>
-                    {nativeStats?.streamWorkerWarm ? 'Quente (rápido)' : 'Aquecendo'}
+                    {nativeStats?.streamWorkerWarm ? t('diagWarm') : t('diagWarming')}
                   </Text>
                 </View>
                 <View style={[styles.itemRow, { borderTopWidth: 1, borderTopColor: borderCol }]}>
                   <View style={{ flex: 1 }}>
-                    <Text style={[styles.itemTitle, { color: textPrimary }]}>Memória e Caches</Text>
+                    <Text style={[styles.itemTitle, { color: textPrimary }]}>{t('diagMemoryCaches')}</Text>
                     <Text style={[styles.itemSub, { color: textSecondary }]}>
                       {nativeStats
-                        ? `Java ${nativeStats.javaHeapUsedMb}/${nativeStats.javaHeapMaxMb} MB • Nativa ${nativeStats.nativeHeapMb} MB • Capas ${nativeStats.coversCacheMb} MB (${nativeStats.coversCount})`
-                        : 'Carregando métricas nativas...'}
+                        ? `Java ${nativeStats.javaHeapUsedMb}/${nativeStats.javaHeapMaxMb} MB • Native ${nativeStats.nativeHeapMb} MB • Covers ${nativeStats.coversCacheMb} MB (${nativeStats.coversCount})`
+                        : t('diagLoadingNative')}
                     </Text>
                     <Text style={[styles.itemSub, { color: textSecondary }]}>
-                      {`${albumCount} playlists • ${trackCount} faixas • Storage ${storageKb} KB • Cores ${colorCacheSize} • Streams ${nativeStats?.streamCacheCount ?? 0}`}
+                      {`${albumCount} playlists • ${trackCount} ${t('trackPlural')} • Storage ${storageKb} KB • Colors ${colorCacheSize} • Streams ${nativeStats?.streamCacheCount ?? 0}`}
                     </Text>
                   </View>
                 </View>
               </View>
 
-              <Text style={[styles.secLabel, { color: textSecondary }]}>Tempos Medidos (último / média)</Text>
+              <Text style={[styles.secLabel, { color: textSecondary }]}>{t('diagTimingsSec')}</Text>
               <View style={[styles.groupCard, { backgroundColor: cardBg, borderColor: borderCol }]}>
                 {(
                   [
-                    ['online', 'Abertura de música online'],
-                    ['transition', 'Transição de faixa'],
-                    ['colors', 'Atualização de cores (Espelho Fosco)'],
-                    ['shuffle', 'Shuffle / lote na fila'],
-                    ['artists', 'Cálculo de Cantores'],
+                    ['online', t('diagCatOnline')],
+                    ['transition', t('diagCatTransition')],
+                    ['colors', t('diagCatColors')],
+                    ['shuffle', t('diagCatShuffle')],
+                    ['artists', t('diagCatArtists')],
                   ] as Array<[PerfCategory, string]>
                 ).map(([cat, label], idx) => {
                   const st = perfSnap.summaries[cat];
@@ -2711,7 +2578,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                       <View style={{ flex: 1 }}>
                         <Text style={[styles.itemTitle, { color: textPrimary }]}>{label}</Text>
                         <Text style={[styles.itemSub, { color: textSecondary }]}>
-                          {st.count > 0 ? `${st.count} amostra(s) • pico ${st.maxMs} ms` : 'Sem amostras ainda'}
+                          {st.count > 0
+                            ? t('diagSamples', { count: st.count, max: st.maxMs })
+                            : t('diagNoSamples')}
                         </Text>
                       </View>
                       <Text style={{ color: st.count > 0 ? accentColor : textSecondary, fontWeight: '800', fontSize: 13 }}>
@@ -2724,7 +2593,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
 
               <View style={styles.hiddenTopRow}>
                 <Text style={[styles.secLabel, { color: textSecondary, marginBottom: 0 }]}>
-                  Eventos recentes ({perfSnap.recent.length})
+                  {t('diagRecentEvents', { count: perfSnap.recent.length })}
                 </Text>
                 {perfSnap.recent.length > 0 && (
                   <TouchableOpacity
@@ -2734,7 +2603,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                     }}
                   >
                     <Text style={{ color: accentColor, fontSize: 12.5, fontWeight: '800' }}>
-                      Limpar log
+                      {t('diagClearLog')}
                     </Text>
                   </TouchableOpacity>
                 )}
@@ -2743,7 +2612,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 {perfSnap.recent.length === 0 ? (
                   <View style={styles.itemRow}>
                     <Text style={[styles.itemSub, { color: textSecondary }]}>
-                      Ative "Rodar diagnóstico" acima e navegue pelo app para ver cada tempo gravado aqui.
+                      {t('diagRecentEmpty')}
                     </Text>
                   </View>
                 ) : (
@@ -2787,10 +2656,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                 >
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.itemTitle, { color: textPrimary }]}>
-                      Limpar cache de índice e streams
+                      {t('diagClearCachesTitle')}
                     </Text>
                     <Text style={[styles.itemSub, { color: textSecondary }]}>
-                      Não apaga músicas nem capas — apenas reinicia índices de velocidade
+                      {t('diagClearCachesSub')}
                     </Text>
                   </View>
                   <Trash2 size={17} color={textSecondary} />

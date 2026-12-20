@@ -11,6 +11,7 @@ import {
   subscribeDownloadQueue,
   togglePauseDownloads,
 } from '../native/YtmDownloader';
+import { useI18n } from '../i18n/translations';
 
 interface DownloadQueueCardProps {
   accentRgb: [number, number, number];
@@ -25,7 +26,8 @@ interface DownloadQueueCardProps {
  * NEVER re-render the main App component tree!
  */
 export const DownloadQueueCard: React.FC<DownloadQueueCardProps> = React.memo(
-  ({ accentRgb, lightTheme, compact = false, onOpenDownloaderTab }) => {
+  ({ accentRgb, compact = false, onOpenDownloaderTab }) => {
+    const { t } = useI18n();
     const [progress, setProgress] = useState<DownloadProgressEvent | null>(null);
     const [queueState, setQueueState] = useState<DownloadQueueState>({ active: null, pending: [] });
     const [isRunning, setIsRunning] = useState(false);
@@ -88,15 +90,15 @@ export const DownloadQueueCard: React.FC<DownloadQueueCardProps> = React.memo(
 
     const [ar, ag, ab] = accentRgb;
     const accentColor = `rgb(${ar},${ag},${ab})`;
-    const textPrimary = lightTheme ? '#141318' : '#f5f6f8';
-    const textSecondary = lightTheme ? '#6e6c78' : 'rgba(245,246,248,0.62)';
-    const cardBg = lightTheme ? 'rgba(255,255,255,0.88)' : 'rgba(255,255,255,0.07)';
-    const borderCol = lightTheme ? 'rgba(0,0,0,0.08)' : 'rgba(255,255,255,0.11)';
+    const textPrimary = '#f5f6f8';
+    const textSecondary = 'rgba(245,246,248,0.62)';
+    const cardBg = 'rgba(255,255,255,0.07)';
+    const borderCol = 'rgba(255,255,255,0.11)';
 
     const pct = Math.max(2, Math.min(100, Math.round(progress?.progress || 0)));
     const isPaused = progress?.status === 'paused';
-    const activeTitle = queueState.active?.title || 'Baixando...';
-    const line = progress?.line || `Preparando "${activeTitle}"...`;
+    const activeTitle = queueState.active?.title || t('dlQueueDownloading');
+    const line = progress?.line || t('dlQueuePreparing', { title: activeTitle });
 
     if (compact) {
       return (
@@ -113,7 +115,7 @@ export const DownloadQueueCard: React.FC<DownloadQueueCardProps> = React.memo(
             {queueState.pending.length > 0 && (
               <View style={[styles.queueBadge, { backgroundColor: `rgba(${ar},${ag},${ab},0.18)` }]}>
                 <Text style={{ color: accentColor, fontSize: 11, fontWeight: '800' }}>
-                  +{queueState.pending.length} na fila
+                  {t('dlQueueMoreBadge', { count: queueState.pending.length })}
                 </Text>
               </View>
             )}
@@ -151,7 +153,7 @@ export const DownloadQueueCard: React.FC<DownloadQueueCardProps> = React.memo(
           >
             {isPaused ? <Play size={13} color={textPrimary} /> : <Pause size={13} color={textPrimary} />}
             <Text style={{ color: textPrimary, fontSize: 12, fontWeight: '800' }}>
-              {isPaused ? 'Retomar' : 'Pausar'}
+              {isPaused ? t('dlQueueResume') : t('dlQueuePause')}
             </Text>
           </TouchableOpacity>
 
@@ -165,7 +167,7 @@ export const DownloadQueueCard: React.FC<DownloadQueueCardProps> = React.memo(
           >
             <X size={13} color="#ff6b6b" />
             <Text style={{ color: '#ff6b6b', fontSize: 12, fontWeight: '800' }}>
-              {queueState.pending.length > 0 ? 'Cancelar tudo' : 'Cancelar'}
+              {queueState.pending.length > 0 ? t('dlQueueCancelAll') : t('cancel')}
             </Text>
           </TouchableOpacity>
         </View>
@@ -175,7 +177,7 @@ export const DownloadQueueCard: React.FC<DownloadQueueCardProps> = React.memo(
             <View style={styles.pendingHeader}>
               <ListOrdered size={14} color={textSecondary} />
               <Text style={[styles.pendingTitle, { color: textSecondary }]}>
-                Na fila ({queueState.pending.length})
+                {t('dlQueueQueuedCount', { count: queueState.pending.length })}
               </Text>
             </View>
             {queueState.pending.map((job, idx) => (

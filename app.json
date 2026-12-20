@@ -2,7 +2,7 @@
   "expo": {
     "name": "Potlyfy",
     "slug": "potlyfy",
-    "version": "1.5.7",
+    "version": "1.9.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",

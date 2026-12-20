@@ -1,4 +1,5 @@
 import type { Track } from '../types/music';
+import { getActiveLanguage, tr } from '../i18n/translations';
 
 export interface ArtistGroup {
   key: string;
@@ -476,12 +477,15 @@ export function groupArtistDiscography(
         rel.kind === 'album'
           ? clusterTracks.length >= 2 || (rel.trackTitles?.length ?? 0) >= 6
           : clusterTracks.length >= 4;
+      const isPt = getActiveLanguage() === 'pt';
+      const trackUnit = clusterTracks.length === 1 ? tr('trackSingular') : tr('trackPlural');
+      const albumWord = isPt ? 'Álbum' : 'Album';
       const subtitle =
         clusterTracks.length === 1 && !isAlbum
           ? 'Single'
           : isAlbum
-            ? `Álbum • ${clusterTracks.length} faixa${clusterTracks.length === 1 ? '' : 's'}`
-            : `EP • ${clusterTracks.length} faixas`;
+            ? `${albumWord} • ${clusterTracks.length} ${trackUnit}`
+            : `EP • ${clusterTracks.length} ${trackUnit}`;
 
       const group: ArtistReleaseGroup = {
         id: `rel_off_${seq++}_${rel.browseId}`,
@@ -574,12 +578,15 @@ export function groupArtistDiscography(
         cluster.length === 1
           ? cluster[0].title
           : bestAlbumName || cluster[0].title;
+      const isPt2 = getActiveLanguage() === 'pt';
+      const trackUnit2 = cluster.length === 1 ? tr('trackSingular') : tr('trackPlural');
+      const albumWord2 = isPt2 ? 'Álbum' : 'Album';
       const subtitle =
         cluster.length === 1
           ? 'Single'
           : isAlbum
-            ? `Álbum • ${cluster.length} faixas`
-            : `EP • ${cluster.length} faixas`;
+            ? `${albumWord2} • ${cluster.length} ${trackUnit2}`
+            : `EP • ${cluster.length} ${trackUnit2}`;
 
       const group: ArtistReleaseGroup = {
         id: `rel_${seq++}_${cluster[0].id}`,

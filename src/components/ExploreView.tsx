@@ -26,14 +26,15 @@ import {
 import type { YtmCollectionDetail, YtmExploreItem, YtmExploreSection } from '../types/music';
 import { ytmGetCollection, ytmGetHome, ytmPrefetchStreamUrl, ytmSearch } from '../native/YtmDownloader';
 import { formatTime } from './LiquidWaveBar';
+import { useI18n } from '../i18n/translations';
 
 type ExploreFilter = 'songs' | 'albums' | 'playlists' | 'artists';
 
-const FILTER_TABS: Array<{ id: ExploreFilter; label: string }> = [
-  { id: 'songs', label: 'Músicas' },
-  { id: 'albums', label: 'Álbuns' },
-  { id: 'playlists', label: 'Playlists' },
-  { id: 'artists', label: 'Cantores' },
+const FILTER_TABS: Array<{ id: ExploreFilter; labelKey: 'exploreFilterSongs' | 'exploreFilterAlbums' | 'exploreFilterPlaylists' | 'exploreFilterArtists' }> = [
+  { id: 'songs', labelKey: 'exploreFilterSongs' },
+  { id: 'albums', labelKey: 'exploreFilterAlbums' },
+  { id: 'playlists', labelKey: 'exploreFilterPlaylists' },
+  { id: 'artists', labelKey: 'exploreFilterArtists' },
 ];
 
 interface ExploreViewProps {
@@ -87,6 +88,7 @@ export const ExploreView: React.FC<ExploreViewProps> = React.memo(
     onActiveCollectionCoverChange,
     initialSearch,
   }) => {
+    const { t } = useI18n();
     const [query, setQuery] = useState('');
     const [filter, setFilter] = useState<ExploreFilter>('songs');
     const [homeSections, setHomeSections] = useState<YtmExploreSection[]>([]);
@@ -101,10 +103,10 @@ export const ExploreView: React.FC<ExploreViewProps> = React.memo(
 
     const [ar, ag, ab] = accentRgb;
     const accentColor = `rgb(${ar},${ag},${ab})`;
-    const textPrimary = lightTheme ? '#141318' : '#f5f6f8';
-    const textSecondary = lightTheme ? '#6e6c78' : 'rgba(245,246,248,0.62)';
-    const cardBg = lightTheme ? 'rgba(255,255,255,0.82)' : 'rgba(255,255,255,0.06)';
-    const borderCol = lightTheme ? 'rgba(0,0,0,0.08)' : 'rgba(255,255,255,0.10)';
+    const textPrimary = '#f5f6f8';
+    const textSecondary = 'rgba(245,246,248,0.62)';
+    const cardBg = 'rgba(255,255,255,0.06)';
+    const borderCol = 'rgba(255,255,255,0.10)';
 
     const loadHome = useCallback(async (force = false) => {
       if (homeLoadedRef.current && !force) return;
@@ -321,9 +323,7 @@ export const ExploreView: React.FC<ExploreViewProps> = React.memo(
                 styles.dlMiniBtn,
                 {
                   backgroundColor: alreadyDownloaded
-                    ? lightTheme
-                      ? 'rgba(0,0,0,0.04)'
-                      : 'rgba(255,255,255,0.03)'
+                    ? 'rgba(255,255,255,0.03)'
                     : cardBg,
                   borderColor: borderCol,
                   opacity: alreadyDownloaded ? 0.3 : 1,
@@ -399,7 +399,7 @@ export const ExploreView: React.FC<ExploreViewProps> = React.memo(
                     ) : (
                       <Play size={16} color="#ffffff" fill="#ffffff" />
                     )}
-                    <Text style={styles.colPrimaryBtnText}>Ouvir online</Text>
+                    <Text style={styles.colPrimaryBtnText}>{t('playOnline')}</Text>
                   </TouchableOpacity>
 
                   {!!activeCollection.sourceUrl && (
@@ -420,7 +420,7 @@ export const ExploreView: React.FC<ExploreViewProps> = React.memo(
                     >
                       <Download size={16} color={textPrimary} />
                       <Text style={[styles.colSecondaryBtnText, { color: textPrimary }]}>
-                        {isDownloading ? 'Na fila' : 'Baixar tudo'}
+                        {isDownloading ? t('inQueueShort') : t('downloadAll')}
                       </Text>
                     </TouchableOpacity>
                   )}
@@ -432,13 +432,13 @@ export const ExploreView: React.FC<ExploreViewProps> = React.memo(
                 <View style={styles.centerBox}>
                   <ActivityIndicator size="large" color={accentColor} />
                   <Text style={[styles.centerSub, { color: textSecondary }]}>
-                    Carregando faixas do YouTube Music...
+                    {t('loadingCollectionTracks')}
                   </Text>
                 </View>
               ) : (
                 <View style={styles.centerBox}>
                   <Text style={[styles.centerSub, { color: textSecondary }]}>
-                    Nenhuma faixa encontrada nesta coleção.
+                    {t('emptyCollectionTracks')}
                   </Text>
                 </View>
               )
@@ -474,7 +474,7 @@ export const ExploreView: React.FC<ExploreViewProps> = React.memo(
             onChangeText={setQuery}
             onSubmitEditing={() => runSearch(query, filter)}
             returnKeyType="search"
-            placeholder="Buscar no YouTube Music..."
+            placeholder={t('exploreSearchPlaceholder')}
             placeholderTextColor={textSecondary}
             style={[styles.searchInput, { color: textPrimary }]}
           />
@@ -509,7 +509,7 @@ export const ExploreView: React.FC<ExploreViewProps> = React.memo(
                       fontWeight: '800',
                     }}
                   >
-                    {tab.label}
+                    {t(tab.labelKey)}
                   </Text>
                 </TouchableOpacity>
               );
@@ -522,15 +522,15 @@ export const ExploreView: React.FC<ExploreViewProps> = React.memo(
             <View style={styles.centerBox}>
               <ActivityIndicator size="large" color={accentColor} />
               <Text style={[styles.centerSub, { color: textSecondary }]}>
-                Buscando no YouTube Music...
+                {t('exploreSearching')}
               </Text>
             </View>
           ) : searchResults.length === 0 ? (
             <View style={styles.centerBox}>
               <Compass size={38} color={textSecondary} />
-              <Text style={[styles.centerTitle, { color: textPrimary }]}>Nenhum resultado</Text>
+              <Text style={[styles.centerTitle, { color: textPrimary }]}>{t('exploreNoResults')}</Text>
               <Text style={[styles.centerSub, { color: textSecondary }]}>
-                Tente outro nome de música, cantor ou álbum.
+                {t('exploreNoResultsSub')}
               </Text>
             </View>
           ) : (
@@ -556,7 +556,7 @@ export const ExploreView: React.FC<ExploreViewProps> = React.memo(
                           {item.title}
                         </Text>
                         <Text numberOfLines={1} style={[styles.rowSub, { color: textSecondary }]}>
-                          {item.subtitle || 'Cantor'}
+                          {item.subtitle || t('artistSingular')}
                         </Text>
                       </View>
                       <ChevronRight size={18} color={textSecondary} />
@@ -575,17 +575,17 @@ export const ExploreView: React.FC<ExploreViewProps> = React.memo(
           <View style={styles.centerBox}>
             <ActivityIndicator size="large" color={accentColor} />
             <Text style={[styles.centerSub, { color: textSecondary }]}>
-              Carregando novidades do YouTube Music...
+              {t('exploreLoadingHome')}
             </Text>
           </View>
         ) : homeSections.length === 0 ? (
           <View style={styles.centerBox}>
             <Compass size={40} color={textSecondary} />
             <Text style={[styles.centerTitle, { color: textPrimary }]}>
-              Explorar YouTube Music
+              {t('exploreOfflineTitle')}
             </Text>
             <Text style={[styles.centerSub, { color: textSecondary }]}>
-              Conecte-se à internet para ouvir em streaming ou buscar novas faixas.
+              {t('exploreOfflineSub')}
             </Text>
             <TouchableOpacity
               onPress={() => loadHome(true)}
@@ -593,7 +593,7 @@ export const ExploreView: React.FC<ExploreViewProps> = React.memo(
             >
               <RefreshCw size={15} color="#ffffff" />
               <Text style={{ color: '#ffffff', fontWeight: '800', fontSize: 13 }}>
-                Tentar novamente
+                {t('tryAgain')}
               </Text>
             </TouchableOpacity>
           </View>

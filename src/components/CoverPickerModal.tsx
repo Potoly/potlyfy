@@ -21,6 +21,7 @@ import {
   computeCoverHashesBatch,
   createCollageCover,
 } from '../native/YtmDownloader';
+import { useI18n } from '../i18n/translations';
 
 const { width: SCREEN_W } = Dimensions.get('window');
 const CELL_GAP = 10;
@@ -90,6 +91,7 @@ export const CoverPickerModal: React.FC<CoverPickerModalProps> = React.memo(
     onPickFromGallery,
     onCopyCoverUri,
   }) => {
+    const { t } = useI18n();
     const [search, setSearch] = useState('');
     const [extraHashes, setExtraHashes] = useState<Record<string, string>>({});
     const [collageMode, setCollageMode] = useState(false);
@@ -142,10 +144,10 @@ export const CoverPickerModal: React.FC<CoverPickerModalProps> = React.memo(
 
     const [ar, ag, ab] = accentRgb;
     const accentColor = `rgb(${ar},${ag},${ab})`;
-    const cardBg = lightTheme ? '#ffffff' : 'rgba(255,255,255,0.06)';
-    const textPrimary = lightTheme ? '#141318' : '#f5f6f8';
-    const textSecondary = lightTheme ? '#6e6c78' : 'rgba(245,246,248,0.62)';
-    const borderCol = lightTheme ? 'rgba(0,0,0,0.08)' : 'rgba(255,255,255,0.10)';
+    const cardBg = 'rgba(255,255,255,0.06)';
+    const textPrimary = '#f5f6f8';
+    const textSecondary = 'rgba(245,246,248,0.62)';
+    const borderCol = 'rgba(255,255,255,0.10)';
 
     const coverItems = useMemo(
       () => deduplicateTracksByCover(priorityTracks, allTracks, extraHashes, search),
@@ -230,7 +232,7 @@ export const CoverPickerModal: React.FC<CoverPickerModalProps> = React.memo(
       <DraggableBottomSheet
         visible={visible}
         onClose={onClose}
-        lightTheme={lightTheme}
+        lightTheme={false}
         maxHeightRatio={0.88}
         defaultOpenFraction={0.84}
         header={
@@ -239,8 +241,8 @@ export const CoverPickerModal: React.FC<CoverPickerModalProps> = React.memo(
               <Text style={[styles.title, { color: textPrimary }]}>{title}</Text>
               <Text style={[styles.sub, { color: textSecondary }]}>
                 {collageMode
-                  ? `Escolha até 4 capas únicas para o mosaico (${selectedCollageUris.length}/4)`
-                  : 'Escolha da galeria ou copie a capa de outra música'}
+                  ? t('collageHeaderSub', { count: selectedCollageUris.length })
+                  : t('coverPickerSub')}
               </Text>
             </View>
             <TouchableOpacity
@@ -262,7 +264,7 @@ export const CoverPickerModal: React.FC<CoverPickerModalProps> = React.memo(
           style={[styles.galleryBtn, { backgroundColor: accentColor }]}
         >
           <ImageIcon size={18} color="#ffffff" />
-          <Text style={styles.galleryBtnText}>Escolher foto da galeria</Text>
+          <Text style={styles.galleryBtnText}>{t('pickFromGallery')}</Text>
         </TouchableOpacity>
 
         {/* Option 2 (Playlists): 2x2 Mosaic of 4 unique song covers */}
@@ -293,15 +295,15 @@ export const CoverPickerModal: React.FC<CoverPickerModalProps> = React.memo(
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                 <Grid2x2 size={14} color={accentColor} />
                 <Text style={[styles.collageTitle, { color: textPrimary }]}>
-                  Mosaico 4 capas
+                  {t('mosaicTitle')}
                 </Text>
               </View>
               <Text numberOfLines={2} style={[styles.collageSub, { color: textSecondary }]}>
                 {collageMode
                   ? selectedCollageUris.length > 0
-                    ? `${selectedCollageUris.length} capa(s) selecionada(s) abaixo`
-                    : 'Toque em 2 a 4 capas abaixo sem repetir'
-                  : 'Usa 4 capas diferentes das músicas da playlist'}
+                    ? t('mosaicSelectedSub', { count: selectedCollageUris.length })
+                    : t('mosaicPickSub')
+                  : t('mosaicDefaultSub')}
               </Text>
               <View style={styles.collageBtns}>
                 {collageMode ? (
@@ -322,7 +324,7 @@ export const CoverPickerModal: React.FC<CoverPickerModalProps> = React.memo(
                       ) : (
                         <Check size={13} color="#ffffff" />
                       )}
-                      <Text style={styles.collageActionTxt}>Aplicar mosaico</Text>
+                      <Text style={styles.collageActionTxt}>{t('applyMosaic')}</Text>
                     </TouchableOpacity>
                     <TouchableOpacity
                       onPress={() => {
@@ -332,7 +334,7 @@ export const CoverPickerModal: React.FC<CoverPickerModalProps> = React.memo(
                       style={[styles.collageGhostBtn, { borderColor: borderCol }]}
                     >
                       <Text style={{ color: textPrimary, fontSize: 12, fontWeight: '700' }}>
-                        Cancelar
+                        {t('cancel')}
                       </Text>
                     </TouchableOpacity>
                   </>
@@ -351,7 +353,7 @@ export const CoverPickerModal: React.FC<CoverPickerModalProps> = React.memo(
                       ) : (
                         <Grid2x2 size={13} color="#ffffff" />
                       )}
-                      <Text style={styles.collageActionTxt}>Usar 4 da playlist</Text>
+                      <Text style={styles.collageActionTxt}>{t('use4FromPlaylist')}</Text>
                     </TouchableOpacity>
                     <TouchableOpacity
                       onPress={() => {
@@ -361,7 +363,7 @@ export const CoverPickerModal: React.FC<CoverPickerModalProps> = React.memo(
                       style={[styles.collageGhostBtn, { borderColor: borderCol }]}
                     >
                       <Text style={{ color: textPrimary, fontSize: 12, fontWeight: '700' }}>
-                        Escolher 4
+                        {t('choose4')}
                       </Text>
                     </TouchableOpacity>
                   </>
@@ -374,8 +376,8 @@ export const CoverPickerModal: React.FC<CoverPickerModalProps> = React.memo(
         {/* Option 3: Copy cover from another song (deduplicated visually — never repeats!) */}
         <Text style={[styles.sectionLabel, { color: textSecondary }]}>
           {collageMode
-            ? `Capas únicas disponíveis (${coverItems.length})`
-            : `Copiar capa de outra música (${coverItems.length} únicas)`}
+            ? t('uniqueCoversAvailable', { count: coverItems.length })
+            : t('copyCoverFromAnotherSong', { count: coverItems.length })}
         </Text>
 
         <View style={[styles.searchBox, { backgroundColor: cardBg, borderColor: borderCol }]}>
@@ -383,7 +385,7 @@ export const CoverPickerModal: React.FC<CoverPickerModalProps> = React.memo(
           <TextInput
             value={search}
             onChangeText={setSearch}
-            placeholder="Buscar música ou artista..."
+            placeholder={t('searchSongOrArtistPlaceholder')}
             placeholderTextColor={textSecondary}
             style={[styles.searchInput, { color: textPrimary }]}
           />

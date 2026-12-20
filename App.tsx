@@ -142,6 +142,13 @@ import {
   checkForGitHubUpdate,
   type GitHubUpdateInfo,
 } from './src/utils/githubUpdater';
+import {
+  LanguageProvider,
+  setActiveLanguage,
+  translate,
+  type AppLanguage,
+  type TranslationKey,
+} from './src/i18n/translations';
 import { FrostedMirrorBg } from './src/components/FrostedMirrorBg';
 import { MiniPlayer } from './src/components/MiniPlayer';
 import { AlbumDetailView } from './src/components/AlbumDetailView';
@@ -247,12 +254,14 @@ interface ArtistListRowProps {
   item: ArtistGroup;
   textPrimary: string;
   textSecondary: string;
+  songSingular: string;
+  songPlural: string;
   onPressArtist: (artistKey: string) => void;
   onOpenMenu: (artist: ArtistGroup) => void;
 }
 
 const ArtistListRow: React.FC<ArtistListRowProps> = React.memo(
-  ({ item, textPrimary, textSecondary, onPressArtist, onOpenMenu }) => (
+  ({ item, textPrimary, textSecondary, songSingular, songPlural, onPressArtist, onOpenMenu }) => (
     <TouchableOpacity
       activeOpacity={0.78}
       onPress={() => onPressArtist(item.key)}
@@ -271,7 +280,7 @@ const ArtistListRow: React.FC<ArtistListRowProps> = React.memo(
           {item.name}
         </Text>
         <Text numberOfLines={1} style={[styles.songSub, { color: textSecondary }]}>
-          {item.tracks.length} {item.tracks.length === 1 ? 'música' : 'músicas'}
+          {item.tracks.length} {item.tracks.length === 1 ? songSingular : songPlural}
         </Text>
       </View>
       <TouchableOpacity
@@ -305,10 +314,21 @@ function MainApp() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [ready, setReady] = useState(false);
 
+  const lang: AppLanguage = settings.language === 'pt' ? 'pt' : 'en';
+  setActiveLanguage(lang);
+  const t = useCallback(
+    (key: TranslationKey, vars?: Record<string, string | number>) => translate(lang, key, vars),
+    [lang]
+  );
+  const l = useCallback(
+    (en: string, pt: string) => (settingsRef.current.language === 'pt' ? pt : en),
+    []
+  );
+
   // App version & GitHub auto-updater state
   const [appVersionInfo, setAppVersionInfo] = useState({
-    versionName: '1.8.0',
-    versionCode: 27,
+    versionName: '1.9.0',
+    versionCode: 28,
     primaryAbi: 'arm64-v8a',
     is64Bit: true,
   });
@@ -896,7 +916,7 @@ function MainApp() {
   const duplicateGroups = useMemo(() => {
     if (!settingsOpen || allUniqueTracks.length < 2) return [];
     return findDuplicateTrackGroups(allUniqueTracks, albums);
-  }, [settingsOpen, allUniqueTracks, albums]);
+  }, [settingsOpen, allUniqueTracks, albums, lang]);
 
   // Pre-compute lightweight O(N) Artists directory once data loads (NOT on button tap!)
   // That way tapping "Cantores" or "Configurações" does ZERO computation and opens in <16ms!
@@ -1030,7 +1050,14 @@ function MainApp() {
         if (typeof ev?.progress === 'number') {
           setUpdateDownloadPct(ev.progress);
           if (ev.totalMb && ev.totalMb > 0) {
-            setUpdateStatusText(`Baixando ${ev.downloadedMb ?? 0} / ${ev.totalMb} MB (${ev.progress}%)`);
+            const curLang: AppLanguage = settingsRef.current.language === 'pt' ? 'pt' : 'en';
+            setUpdateStatusText(
+              translate(curLang, 'downloadingMbStatus', {
+                dl: ev.downloadedMb ?? 0,
+                total: ev.totalMb,
+                pct: ev.progress,
+              })
+            );
           }
         }
       }
@@ -1052,8 +1079,13 @@ function MainApp() {
         if (cancelled) return;
         setAvailableUpdate(info);
         if (info.hasUpdate) {
+          const curLang: AppLanguage = settingsRef.current.language === 'pt' ? 'pt' : 'en';
           setUpdateStatusText(
-            `Nova versão v${info.latestVersion} disponível (${info.abiMatched}${info.apkSizeMb > 0 ? ` • ${info.apkSizeMb} MB` : ''})`
+            translate(curLang, 'newUpdateAvailableStatus', {
+              ver: info.latestVersion,
+              abi: info.abiMatched,
+              size: info.apkSizeMb > 0 ? ` • ${info.apkSizeMb} MB` : '',
+            })
           );
           if (settingsRef.current.ignoredUpdateVersion !== info.latestVersion) {
             setUpdatePromptOpen(true);
@@ -1071,58 +1103,65 @@ function MainApp() {
 
   const handleCheckUpdateManual = useCallback(async () => {
     if (updateCheckBusy || updateDownloadPct !== null) return;
+    const curLang: AppLanguage = settingsRef.current.language === 'pt' ? 'pt' : 'en';
     setUpdateCheckBusy(true);
-    setUpdateStatusText('Verificando GitHub (Potoly/potlyfy)...');
+    setUpdateStatusText(translate(curLang, 'checkingGitHubStatus'));
     try {
       const info = await checkForGitHubUpdate();
       setAvailableUpdate(info);
       if (info.hasUpdate) {
         setUpdateStatusText(
-          `Nova versão v${info.latestVersion} disponível (${info.abiMatched}${info.apkSizeMb > 0 ? ` • ${info.apkSizeMb} MB` : ''})`
+          translate(curLang, 'newUpdateAvailableStatus', {
+            ver: info.latestVersion,
+            abi: info.abiMatched,
+            size: info.apkSizeMb > 0 ? ` • ${info.apkSizeMb} MB` : '',
+          })
         );
         setUpdatePromptOpen(true);
       } else {
-        setUpdateStatusText(`Você já está na versão mais recente (v${info.currentVersion})`);
-        showToast(`Potlyfy v${info.currentVersion} já está atualizado!`);
+        setUpdateStatusText(translate(curLang, 'upToDateStatus', { ver: info.currentVersion }));
+        showToast(translate(curLang, 'upToDateToast', { ver: info.currentVersion }));
       }
     } catch (e: any) {
-      const msg = e?.message || 'Sem conexão com o GitHub';
-      setUpdateStatusText(`Erro ao verificar: ${msg}`);
-      showToast('Não foi possível verificar atualizações');
+      const msg = e?.message || l('No connection to GitHub', 'Sem conexão com o GitHub');
+      setUpdateStatusText(translate(curLang, 'checkUpdateErrorStatus', { msg }));
+      showToast(translate(curLang, 'checkUpdateErrorToast'));
     } finally {
       setUpdateCheckBusy(false);
     }
-  }, [updateCheckBusy, updateDownloadPct, showToast]);
+  }, [updateCheckBusy, updateDownloadPct, showToast, l]);
 
   const handleInstallGitHubUpdate = useCallback(async () => {
     if (!availableUpdate?.apkUrl || updateDownloadPct !== null) return;
+    const curLang: AppLanguage = settingsRef.current.language === 'pt' ? 'pt' : 'en';
     setUpdateDownloadPct(1);
     setPendingApkPath(null);
-    setUpdateStatusText(`Baixando ${availableUpdate.apkName}...`);
+    setUpdateStatusText(translate(curLang, 'downloadingApkStatus', { name: availableUpdate.apkName }));
     try {
       const res = await downloadAndInstallUpdate(availableUpdate.apkUrl, availableUpdate.apkName);
       setUpdateDownloadPct(null);
       if (res.status === 'need_install_permission') {
         setPendingApkPath(res.apkPath);
-        setUpdateStatusText('Permita "Instalar apps desconhecidos" e toque aqui para concluir.');
+        setUpdateStatusText(translate(curLang, 'needInstallPermStatus'));
         Alert.alert(
-          'Permissão para atualizar',
-          'Ative "Permitir desta fonte" nas configurações do Android que acabaram de abrir e depois volte e toque em "Instalar atualização baixada".'
+          translate(curLang, 'needInstallPermTitle'),
+          translate(curLang, 'needInstallPermMsg')
         );
       } else {
-        setUpdateStatusText('Abrindo instalador do Android...');
+        setUpdateStatusText(translate(curLang, 'openingInstallerStatus'));
         setUpdatePromptOpen(false);
       }
     } catch (e: any) {
       setUpdateDownloadPct(null);
-      const msg = e?.message || 'Erro ao baixar APK';
-      setUpdateStatusText(`Erro no download: ${msg}`);
-      Alert.alert('Erro ao atualizar', msg);
+      const msg = e?.message || l('Failed to download APK', 'Erro ao baixar APK');
+      setUpdateStatusText(translate(curLang, 'downloadErrorPrefix', { msg }));
+      Alert.alert(translate(curLang, 'updateDownloadErrorTitle'), msg);
     }
-  }, [availableUpdate, updateDownloadPct]);
+  }, [availableUpdate, updateDownloadPct, l]);
 
   const handleInstallPendingApk = useCallback(async () => {
     if (!pendingApkPath) return;
+    const curLang: AppLanguage = settingsRef.current.language === 'pt' ? 'pt' : 'en';
     try {
       const res = await installDownloadedApk(pendingApkPath);
       if (res.status === 'installing') {
@@ -1130,7 +1169,10 @@ function MainApp() {
         setUpdatePromptOpen(false);
       }
     } catch (e: any) {
-      Alert.alert('Erro ao instalar', e?.message || 'Não foi possível abrir o instalador.');
+      Alert.alert(
+        translate(curLang, 'installErrorTitle'),
+        e?.message || translate(curLang, 'installErrorFallback')
+      );
     }
   }, [pendingApkPath]);
 
@@ -1183,9 +1225,10 @@ function MainApp() {
             const hasAudio = audioPerm ? await PermissionsAndroid.check(audioPerm).catch(() => true) : true;
             const hasNotif = notifPerm ? await PermissionsAndroid.check(notifPerm).catch(() => true) : true;
 
+            const bootLang: AppLanguage = persisted.settings.language === 'pt' ? 'pt' : 'en';
             const missingLabels: string[] = [];
-            if (!hasAudio) missingLabels.push('Acesso às músicas do aparelho');
-            if (!hasNotif) missingLabels.push('Notificações do player e downloads');
+            if (!hasAudio) missingLabels.push(translate(bootLang, 'permAudioLabel'));
+            if (!hasNotif) missingLabels.push(translate(bootLang, 'permNotifLabel'));
 
             const lastPromptAt = persisted.settings.lastPermissionPromptAt || 0;
             const THREE_DAYS_MS = 3 * 24 * 60 * 60 * 1000;
@@ -1228,12 +1271,12 @@ function MainApp() {
               } else {
                 // Subsequent reminder (at most once every 3 days): clean optional dialog
                 Alert.alert(
-                  'Permissões pendentes no Potlyfy',
-                  `Para tudo funcionar perfeitamente, faltam estas permissões:\n\n• ${missingLabels.join('\n• ')}`,
+                  translate(bootLang, 'permPendingTitle'),
+                  translate(bootLang, 'permPendingMsg', { items: missingLabels.join('\n• ') }),
                   [
-                    { text: 'Depois', style: 'cancel' },
+                    { text: translate(bootLang, 'later'), style: 'cancel' },
                     {
-                      text: 'Permitir agora',
+                      text: translate(bootLang, 'allowNow'),
                       onPress: () => {
                         requestMissingPerms().catch(() => {});
                       },
@@ -1794,7 +1837,7 @@ function MainApp() {
         playlist.play();
         recordPerfEvent('transition', track.title, Date.now() - t0, `${Math.min(activeSlice.length, index + 10)} sync`);
       } catch (e) {
-        Alert.alert('Erro ao reproduzir', String(e));
+        Alert.alert(l('Playback error', 'Erro ao reproduzir'), String(e));
       }
     },
     [cancelCrossfade, playlist, appendQueueChunked]
@@ -2041,7 +2084,10 @@ function MainApp() {
     (album: Album, clickedTrackIndex?: number) => {
       const enabledTracks = album.tracks.filter((t) => !t.disabled);
       if (enabledTracks.length === 0) {
-        Alert.alert('Sem faixas ativas', 'Ative pelo menos uma faixa nesta playlist.');
+        Alert.alert(
+        l('No active tracks', 'Sem faixas ativas'),
+        l('Enable at least one track in this playlist.', 'Ative pelo menos uma faixa nesta playlist.')
+      );
         return;
       }
 
@@ -2219,7 +2265,9 @@ function MainApp() {
     setYtmPlaylistName('');
     setIsDownloading(true);
     setYtmStatusMsg(
-      wasBusy ? `Adicionado à fila: "${defaultName}"` : `Iniciando download de "${defaultName}"...`
+      wasBusy
+        ? l(`Added to queue: "${defaultName}"`, `Adicionado à fila: "${defaultName}"`)
+        : l(`Starting download for "${defaultName}"...`, `Iniciando download de "${defaultName}"...`)
     );
 
     try {
@@ -2275,11 +2323,16 @@ function MainApp() {
         ];
       });
 
-      setYtmStatusMsg(`Baixado: ${addedTracks.length} faixa(s) em "${res.folderName}" (sem play automático).`);
+      setYtmStatusMsg(
+        l(
+          `Downloaded: ${addedTracks.length} track(s) into "${res.folderName}" (no auto-play).`,
+          `Baixado: ${addedTracks.length} faixa(s) em "${res.folderName}" (sem play automático).`
+        )
+      );
     } catch (e: any) {
       const msg = e?.message || String(e);
       if (!msg.includes('Removido da fila')) {
-        setYtmStatusMsg(`Erro: ${msg}`);
+        setYtmStatusMsg(l(`Error: ${msg}`, `Erro: ${msg}`));
       }
     }
   };
@@ -2302,7 +2355,9 @@ function MainApp() {
 
       setIsDownloading(true);
       if (wasBusy) {
-        setYtmStatusMsg(`Atualização de "${album.title}" adicionada à fila!`);
+        setYtmStatusMsg(
+          l(`Update for "${album.title}" added to queue!`, `Atualização de "${album.title}" adicionada à fila!`)
+        );
       }
       try {
         const res = await downloadYouTubeUrl(
@@ -2321,15 +2376,18 @@ function MainApp() {
         }
         const addedCount = res.tracks?.length || 0;
         Alert.alert(
-          'Playlist atualizada',
+          l('Playlist updated', 'Playlist atualizada'),
           addedCount > 0
-            ? `${addedCount} música(s) nova(s) adicionada(s) em "${album.title}".`
-            : `"${album.title}" já está 100% atualizada!`
+            ? l(
+                `${addedCount} new song(s) added to "${album.title}".`,
+                `${addedCount} música(s) nova(s) adicionada(s) em "${album.title}".`
+              )
+            : l(`"${album.title}" is already up to date!`, `"${album.title}" já está 100% atualizada!`)
         );
       } catch (e: any) {
         const msg = e?.message || String(e);
         if (!msg.includes('Removido da fila')) {
-          Alert.alert('Erro ao atualizar playlist', msg);
+          Alert.alert(l('Error updating playlist', 'Erro ao atualizar playlist'), msg);
         }
       }
     },
@@ -2394,7 +2452,10 @@ function MainApp() {
           }, 350);
         }
       } catch (e: any) {
-        Alert.alert('Erro ao reproduzir online', e?.message || 'Verifique sua conexão com a internet.');
+        Alert.alert(
+          l('Online playback error', 'Erro ao reproduzir online'),
+          e?.message || l('Check your internet connection.', 'Verifique sua conexão com a internet.')
+        );
       } finally {
         setLoadingOnlineVideoId((cur) => (cur === item.videoId ? null : cur));
       }
@@ -2412,7 +2473,7 @@ function MainApp() {
       );
       setIsDownloading(true);
       if (wasBusy) {
-        setYtmStatusMsg(`"${title}" adicionado à fila de download.`);
+        setYtmStatusMsg(l(`"${title}" added to download queue.`, `"${title}" adicionado à fila de download.`));
       }
       try {
         const res = await downloadYouTubeUrl(
@@ -2430,13 +2491,16 @@ function MainApp() {
           saveLibraryTracks(merged.libraryTracks);
         }
         Alert.alert(
-          'Download concluído',
-          `${res.tracks?.length || 0} música(s) salva(s) em "${res.folderName}".`
+          l('Download finished', 'Download concluído'),
+          l(
+            `${res.tracks?.length || 0} song(s) saved in "${res.folderName}".`,
+            `${res.tracks?.length || 0} música(s) salva(s) em "${res.folderName}".`
+          )
         );
       } catch (e: any) {
         const msg = e?.message || String(e);
         if (!msg.includes('Removido da fila')) {
-          Alert.alert('Erro ao baixar', msg);
+          Alert.alert(l('Download error', 'Erro ao baixar'), msg);
         }
       }
     },
@@ -2452,7 +2516,9 @@ function MainApp() {
       );
       setIsDownloading(true);
       if (wasBusy) {
-        setYtmStatusMsg(`"${item.title}" adicionada à fila de download.`);
+        setYtmStatusMsg(
+          l(`"${item.title}" added to download queue.`, `"${item.title}" adicionada à fila de download.`)
+        );
       }
       try {
         await downloadYouTubeUrl(
@@ -2472,7 +2538,7 @@ function MainApp() {
       } catch (e: any) {
         const msg = e?.message || String(e);
         if (!msg.includes('Removido da fila')) {
-          Alert.alert('Erro ao baixar faixa', msg);
+          Alert.alert(l('Track download error', 'Erro ao baixar faixa'), msg);
         }
       }
     },
@@ -2482,8 +2548,11 @@ function MainApp() {
   const handleRescanLocal = async () => {
     if (!isNativeDownloaderAvailable) {
       Alert.alert(
-        'Abra pelo ícone do Potlyfy',
-        'Módulo nativo indisponível neste ambiente.\n\nAbra o aplicativo Potlyfy instalado diretamente no seu dispositivo.'
+        l('Open via Potlyfy icon', 'Abra pelo ícone do Potlyfy'),
+        l(
+          'Native module unavailable in this environment.\n\nOpen the Potlyfy app installed directly on your device.',
+          'Módulo nativo indisponível neste ambiente.\n\nAbra o aplicativo Potlyfy instalado diretamente no seu dispositivo.'
+        )
       );
       return;
     }
@@ -2515,16 +2584,22 @@ function MainApp() {
 
       const totalTracks = mergedRes.libraryTracks.length;
       setYtmStatusMsg(
-        `Scan: ${mergedRes.albums.length} álbum(ns), ${totalTracks} faixa(s) | pastas no disco: ${rawFolders.length} | perm: ${permStatus}`
+        l(
+          `Scan: ${mergedRes.albums.length} playlist(s), ${totalTracks} track(s) | disk folders: ${rawFolders.length}`,
+          `Scan: ${mergedRes.albums.length} playlist(s), ${totalTracks} faixa(s) | pastas no disco: ${rawFolders.length}`
+        )
       );
       if (rawFolders.length === 0) {
         Alert.alert(
-          'Nenhuma pasta encontrada',
-          `Permissão: ${permStatus}\nNenhuma pasta com músicas encontrada no armazenamento local.\n\nVerifique se suas pastas com arquivos .mp3 estão salvas na pasta de músicas do dispositivo.`
+          l('No folders found', 'Nenhuma pasta encontrada'),
+          l(
+            `Permission: ${permStatus}\nNo music folders found on local storage.\n\nMake sure your audio folders are saved in the device Music folder.`,
+            `Permissão: ${permStatus}\nNenhuma pasta com músicas encontrada no armazenamento local.\n\nVerifique se suas pastas com arquivos .mp3 estão salvas na pasta de músicas do dispositivo.`
+          )
         );
       }
     } catch (e: any) {
-      Alert.alert('Erro ao escanear', String(e?.message || e));
+      Alert.alert(l('Scan error', 'Erro ao escanear'), String(e?.message || e));
     }
   };
 
@@ -2541,7 +2616,7 @@ function MainApp() {
       setLibraryTracks(res.libraryTracks);
       saveAlbums(res.albums);
       saveLibraryTracks(res.libraryTracks);
-      showToast('Biblioteca atualizada');
+      showToast(l('Library updated', 'Biblioteca atualizada'));
     } catch {
       // ignore transient scan error
     } finally {
@@ -2558,10 +2633,10 @@ function MainApp() {
       const list = await fetchPcPlaylists(clean);
       setPcPlaylists(list);
       if (list.length === 0) {
-        setPcMsg('Conectado, mas nenhuma playlist encontrada no PC.');
+        setPcMsg(l('Connected, but no playlists found on PC.', 'Conectado, mas nenhuma playlist encontrada no PC.'));
       }
     } catch (e: any) {
-      setPcMsg(`Erro ao conectar no PC: ${e?.message || String(e)}`);
+      setPcMsg(l(`PC connection error: ${e?.message || String(e)}`, `Erro ao conectar no PC: ${e?.message || String(e)}`));
     } finally {
       setPcLoading(false);
     }
@@ -2871,13 +2946,16 @@ function MainApp() {
     async (track: Track) => {
       try {
         if (!track.youtubeUrl && !track.onlineVideoId) {
-          showToast('Procurando link no YouTube Music...', 2600);
+          showToast(l('Finding YouTube Music link...', 'Procurando link no YouTube Music...'), 2600);
         }
         const url = await resolveTrackYoutubeUrl(track);
         if (!url) {
           Alert.alert(
-            'Link não encontrado',
-            'Não foi possível localizar esta música no YouTube Music agora.'
+            l('Link not found', 'Link não encontrado'),
+            l(
+              'Could not find this song on YouTube Music right now.',
+              'Não foi possível localizar esta música no YouTube Music agora.'
+            )
           );
           return;
         }
@@ -2895,18 +2973,25 @@ function MainApp() {
   const handleCopyTrackLink = useCallback(
     async (track: Track) => {
       if (!track.youtubeUrl && !track.onlineVideoId) {
-        showToast('Procurando link no YouTube Music...', 2600);
+        showToast(l('Finding YouTube Music link...', 'Procurando link no YouTube Music...'), 2600);
       }
       const url = await resolveTrackYoutubeUrl(track);
       if (!url) {
         Alert.alert(
-          'Link não encontrado',
-          'Não foi possível localizar esta música no YouTube Music agora.'
+          l('Link not found', 'Link não encontrado'),
+          l(
+            'Could not find this song on YouTube Music right now.',
+            'Não foi possível localizar esta música no YouTube Music agora.'
+          )
         );
         return;
       }
       const ok = await copyToClipboard(url);
-      showToast(ok ? 'Link do YouTube Music copiado!' : 'Não foi possível copiar o link');
+      showToast(
+        ok
+          ? l('YouTube Music link copied!', 'Link do YouTube Music copiado!')
+          : l('Could not copy link', 'Não foi possível copiar o link')
+      );
     },
     [resolveTrackYoutubeUrl, showToast]
   );
@@ -2924,7 +3009,7 @@ function MainApp() {
     if (linkScanState.running) return;
     const targets = allUniqueTracks.filter((t) => !t.youtubeUrl && !t.onlineVideoId);
     if (targets.length === 0) {
-      showToast('Todas as músicas já têm link salvo!');
+      showToast(l('All songs already have a saved link!', 'Todas as músicas já têm link salvo!'));
       return;
     }
     linkScanCancelRef.current = false;
@@ -2984,8 +3069,8 @@ function MainApp() {
     });
     showToast(
       cancelled
-        ? `Busca interrompida — ${foundTotal} link(s) salvos`
-        : `Busca concluída — ${foundTotal} link(s) salvos!`,
+        ? l(`Scan stopped — ${foundTotal} link(s) saved`, `Busca interrompida — ${foundTotal} link(s) salvos`)
+        : l(`Scan complete — ${foundTotal} link(s) saved!`, `Busca concluída — ${foundTotal} link(s) salvos!`),
       2800
     );
   }, [allUniqueTracks, linkScanState.running, persistYoutubeUrlLocally, showToast]);
@@ -3025,12 +3110,15 @@ function MainApp() {
     if (!alb || albumSelectedTracks.length === 0) return;
     const count = albumSelectedTracks.length;
     Alert.alert(
-      'Remover da playlist',
-      `Remover ${count} música(s) selecionada(s) de "${alb.title}"?`,
+      l('Remove from playlist', 'Remover da playlist'),
+      l(
+        `Remove ${count} selected song(s) from "${alb.title}"?`,
+        `Remover ${count} música(s) selecionada(s) de "${alb.title}"?`
+      ),
       [
-        { text: 'Cancelar', style: 'cancel' },
+        { text: l('Cancel', 'Cancelar'), style: 'cancel' },
         {
-          text: 'Remover',
+          text: l('Remove', 'Remover'),
           style: 'destructive',
           onPress: () => {
             const removeIds = new Set(albumSelectedTracks.map((t) => t.id));
@@ -3046,7 +3134,7 @@ function MainApp() {
             );
             setAlbumSelectedTracks([]);
             setAlbumSelectionResetTick((n) => n + 1);
-            showToast(`${count} música(s) removida(s)`);
+            showToast(l(`${count} song(s) removed`, `${count} música(s) removida(s)`));
           },
         },
       ]
@@ -3082,8 +3170,8 @@ function MainApp() {
       setAlbumSelectionResetTick((n) => n + 1);
       showToast(
         addedCount > 0
-          ? `${addedCount} música(s) adicionada(s) à playlist`
-          : 'Essas músicas já estavam nessa playlist'
+          ? l(`${addedCount} song(s) added to playlist`, `${addedCount} música(s) adicionada(s) à playlist`)
+          : l('Those songs were already in that playlist', 'Essas músicas já estavam nessa playlist')
       );
     },
     [albumSelectedTracks, showToast]
@@ -3099,7 +3187,10 @@ function MainApp() {
       `${selected.length} música(s) — Potlyfy`
     );
     if (!ok) {
-      Alert.alert('Erro ao compartilhar', 'Não foi possível compartilhar os arquivos selecionados.');
+      Alert.alert(
+        l('Share error', 'Erro ao compartilhar'),
+        l('Could not share the selected files.', 'Não foi possível compartilhar os arquivos selecionados.')
+      );
     }
   }, [albumSelectedTracks]);
 
@@ -3184,7 +3275,11 @@ function MainApp() {
         .map((r) => `${r.track.title} — ${r.track.artist}\n${r.url}`)
         .join('\n\n');
       const ok = await copyToClipboard(text);
-      showToast(ok ? `${resolved.length} link(s) copiado(s)!` : 'Erro ao copiar links');
+      showToast(
+        ok
+          ? l(`${resolved.length} link(s) copied!`, `${resolved.length} link(s) copiado(s)!`)
+          : l('Failed to copy links', 'Erro ao copiar links')
+      );
     } finally {
       setBatchLinkBusy(false);
     }
@@ -3198,10 +3293,10 @@ function MainApp() {
 
   const [ar, ag, ab] = accentRgb;
   const accentColor = `rgb(${ar},${ag},${ab})`;
-  const textPrimary = settings.lightTheme ? '#141318' : '#f5f6f8';
-  const textSecondary = settings.lightTheme ? '#6e6c78' : 'rgba(245,246,248,0.62)';
-  const cardBg = settings.lightTheme ? 'rgba(255,255,255,0.82)' : 'rgba(255,255,255,0.06)';
-  const borderCol = settings.lightTheme ? 'rgba(0,0,0,0.08)' : 'rgba(255,255,255,0.09)';
+  const textPrimary = '#f5f6f8';
+  const textSecondary = 'rgba(245,246,248,0.62)';
+  const cardBg = 'rgba(255,255,255,0.06)';
+  const borderCol = 'rgba(255,255,255,0.09)';
 
   const prev2Track =
     queueIndex >= 2
@@ -3265,7 +3360,7 @@ function MainApp() {
   );
 
   const handleUpdateSettings = useCallback((patch: Partial<AppSettings>) => {
-    setSettings((s) => ({ ...s, ...patch }));
+    setSettings((s) => ({ ...s, ...patch, lightTheme: false }));
   }, []);
 
   const handleEditTrackMeta = useCallback(
@@ -3313,12 +3408,15 @@ function MainApp() {
   const handleDeleteTrackFile = useCallback(
     (track: Track) => {
       Alert.alert(
-        'Excluir música do aparelho',
-        `Apagar permanentemente "${track.title}" do armazenamento do celular?`,
+        l('Delete song from device', 'Excluir música do aparelho'),
+        l(
+          `Permanently delete "${track.title}" from device storage?`,
+          `Apagar permanentemente "${track.title}" do armazenamento do celular?`
+        ),
         [
-          { text: 'Cancelar', style: 'cancel' },
+          { text: l('Cancel', 'Cancelar'), style: 'cancel' },
           {
-            text: 'Excluir',
+            text: l('Delete', 'Excluir'),
             style: 'destructive',
             onPress: async () => {
               await deleteAudioFile(track.audioUri);
@@ -3505,11 +3603,13 @@ function MainApp() {
         item={item}
         textPrimary={textPrimary}
         textSecondary={textSecondary}
+        songSingular={t('songSingular')}
+        songPlural={t('songPlural')}
         onPressArtist={handleOpenArtist}
         onOpenMenu={handleOpenArtistMenu}
       />
     ),
-    [textPrimary, textSecondary, handleOpenArtist, handleOpenArtistMenu]
+    [textPrimary, textSecondary, t, handleOpenArtist, handleOpenArtistMenu]
   );
 
   const renderHomeSongItem = useCallback(
@@ -3589,13 +3689,13 @@ function MainApp() {
     return { downloadedVideoIds: vids, downloadedMetaKeys: metas };
   }, [allUniqueTracks]);
 
-  // Real cover samples for Settings -> Personalização live illumination/Mini-Player preview
+  // Real cover samples for Settings -> Personalization live illumination/Mini-Player preview
   const settingsPreviewSamples = useMemo<PreviewCoverSample[]>(() => {
     const samples: PreviewCoverSample[] = [
       {
-        label: currentTrack ? 'Tocando' : 'Atual',
+        label: currentTrack ? t('samplePlaying') : t('sampleCurrent'),
         title: currentTrack?.title || 'Potlyfy',
-        artist: currentTrack?.artist || 'Espelho Fosco',
+        artist: currentTrack?.artist || t('darkFrostedMode'),
         coverUri: currentTrack?.coverUri,
         accentRgb,
         mirrorRgb,
@@ -3620,41 +3720,41 @@ function MainApp() {
     if (samples.length < 4) {
       samples.push(
         {
-          label: 'Dourado',
-          title: 'Luz Quente',
-          artist: 'Prévia dourada',
+          label: t('sampleGold'),
+          title: t('sampleWarmLight'),
+          artist: t('sampleGoldSub'),
           accentRgb: [224, 178, 52],
           mirrorRgb: [212, 162, 42],
         },
         {
-          label: 'Roxo',
-          title: 'Luz Neon',
-          artist: 'Prévia roxa',
+          label: t('samplePurple'),
+          title: t('sampleNeonLight'),
+          artist: t('samplePurpleSub'),
           accentRgb: [145, 95, 235],
           mirrorRgb: [120, 72, 220],
         },
         {
-          label: 'Esmeralda',
-          title: 'Estúdio',
-          artist: 'Prévia verde',
+          label: t('sampleEmerald'),
+          title: t('sampleStudio'),
+          artist: t('sampleEmeraldSub'),
           accentRgb: [48, 185, 128],
           mirrorRgb: [36, 152, 108],
         }
       );
     }
     return samples;
-  }, [currentTrack, accentRgb, mirrorRgb, allUniqueTracks]);
+  }, [currentTrack, accentRgb, mirrorRgb, allUniqueTracks, t]);
 
-  // Header label for NowPlayingModal: playlist name | "Cantor" | empty
+  // Header label for NowPlayingModal: playlist name | Artist | empty
   const playerHeaderContextLabel = useMemo(() => {
     if (playbackContext.type === 'playlist') {
       return activeAlbum?.title || playbackContext.title || '';
     }
     if (playbackContext.type === 'artist') {
-      return 'Cantor';
+      return t('artistSingular');
     }
     return '';
-  }, [playbackContext, activeAlbum?.title]);
+  }, [playbackContext, activeAlbum?.title, t]);
 
   // Memoized collapsible header (prevents FlatList & ExploreView from re-reconciling header on Settings/Playback updates!)
   const libraryHeaderElement = useMemo(() => (
@@ -3709,7 +3809,7 @@ function MainApp() {
               { color: homeTab === 'albums' ? textPrimary : textSecondary },
             ]}
           >
-            Playlists
+            {t('tabPlaylists')}
           </Text>
         </TouchableOpacity>
 
@@ -3731,7 +3831,7 @@ function MainApp() {
               { color: homeTab === 'songs' ? textPrimary : textSecondary },
             ]}
           >
-            Músicas
+            {t('tabSongs')}
           </Text>
         </TouchableOpacity>
 
@@ -3753,7 +3853,7 @@ function MainApp() {
               { color: homeTab === 'artists' ? textPrimary : textSecondary },
             ]}
           >
-            Cantores
+            {t('tabArtists')}
           </Text>
         </TouchableOpacity>
 
@@ -3775,7 +3875,7 @@ function MainApp() {
               { color: homeTab === 'explore' ? textPrimary : textSecondary },
             ]}
           >
-            Explorar
+            {t('tabExplore')}
           </Text>
         </TouchableOpacity>
 
@@ -3811,10 +3911,10 @@ function MainApp() {
                 autoFocus
                 placeholder={
                   homeTab === 'albums'
-                    ? 'Buscar playlist...'
+                    ? t('searchPlaylistPlaceholder')
                     : homeTab === 'songs'
-                    ? 'Buscar música ou cantor...'
-                    : 'Buscar cantor...'
+                    ? t('searchSongOrArtistPlaceholder')
+                    : t('searchArtistPlaceholder')
                 }
                 placeholderTextColor={textSecondary}
                 style={[styles.searchExpandedInput, { color: textPrimary }]}
@@ -3832,10 +3932,10 @@ function MainApp() {
           ) : (
             <Text style={[styles.countLabel, { color: textSecondary }]}>
               {homeTab === 'albums'
-                ? `${sortedAlbums.length} ${sortedAlbums.length === 1 ? 'Playlist' : 'Playlists'}`
+                ? `${sortedAlbums.length} ${sortedAlbums.length === 1 ? t('playlistSingular') : t('playlistPlural')}`
                 : homeTab === 'songs'
-                ? `${allLibraryTracks.length} Músicas`
-                : `${filteredArtists.length} Cantores`}
+                ? `${allLibraryTracks.length} ${t('tabSongs')}`
+                : `${filteredArtists.length} ${t('tabArtists')}`}
             </Text>
           )}
 
@@ -3886,11 +3986,13 @@ function MainApp() {
     indicatorOp,
     indicatorX,
     indicatorW,
+    t,
   ]);
 
   return (
+    <LanguageProvider language={lang}>
     <View style={styles.root}>
-      <StatusBar style={settings.lightTheme ? 'dark' : 'light'} />
+      <StatusBar style="light" />
 
       <BlurTargetView ref={miniBlurTargetRef} style={StyleSheet.absoluteFill}>
         <View style={{ flex: 1, paddingTop: insets.top, paddingBottom: insets.bottom }}>
@@ -3918,7 +4020,7 @@ function MainApp() {
                 : settings.lightIntensity
             }
             blurPx={settings.lightBlur}
-            lightTheme={settings.lightTheme}
+            lightTheme={false}
           />
 
       {effectiveViewingAlbum ? (
@@ -3930,7 +4032,7 @@ function MainApp() {
           isPlaying={isPlaying}
           accentRgb={viewingAlbumAccentRgb || accentRgb}
           glowRgb={viewingAlbumMirrorRgb || viewingAlbumAccentRgb || accentRgb}
-          lightTheme={settings.lightTheme}
+          lightTheme={false}
           searchOpen={albumSearchOpen}
           onCloseSearch={() => setAlbumSearchOpen(false)}
           onBack={() => {
@@ -4037,7 +4139,7 @@ function MainApp() {
           isThisArtistActive={activeArtistKey === viewingArtist.key && !!currentTrack}
           isPlaying={isPlaying}
           accentRgb={viewingAlbumAccentRgb || accentRgb}
-          lightTheme={settings.lightTheme}
+          lightTheme={false}
           onBack={() => {
             setViewingArtistKey(null);
           }}
@@ -4151,9 +4253,9 @@ function MainApp() {
                 >
                   <Heart size={46} color={accentColor} fill={accentColor} />
                 </View>
-                <Text style={[styles.favHeroTitle, { color: textPrimary }]}>Músicas favoritas</Text>
+                <Text style={[styles.favHeroTitle, { color: textPrimary }]}>{t('favoritesTitle')}</Text>
                 <Text style={[styles.favHeroSub, { color: textSecondary }]}>
-                  {favoriteTracks.length} música(s)
+                  {`${favoriteTracks.length} ${favoriteTracks.length === 1 ? t('songSingular') : t('songPlural')}`}
                 </Text>
 
                 {favoriteTracks.length > 0 && (
@@ -4202,10 +4304,10 @@ function MainApp() {
               <View style={styles.emptyLibrary}>
                 <Heart size={40} color={textSecondary} />
                 <Text style={[styles.emptyTitle, { color: textPrimary }]}>
-                  Nenhuma música favorita ainda
+                  {t('favoritesEmptyListTitle')}
                 </Text>
                 <Text style={[styles.emptySub, { color: textSecondary }]}>
-                  Toque no coração no Player Cheio ou nos 3 pontinhos de qualquer música para salvá-la aqui.
+                  {t('favoritesEmptyListSub')}
                 </Text>
               </View>
             }
@@ -4263,29 +4365,29 @@ function MainApp() {
                     onRefresh={handlePullRefresh}
                     tintColor={accentColor}
                     colors={[accentColor]}
-                    progressBackgroundColor={settings.lightTheme ? '#ffffff' : '#1b1d26'}
+                    progressBackgroundColor="#1b1d26"
                   />
                 }
               >
                 <DownloadQueueCard
                   accentRgb={accentRgb}
-                  lightTheme={settings.lightTheme}
+                  lightTheme={false}
                   compact
                   onOpenDownloaderTab={() => switchHomeTab('ytm')}
                 />
                 {sortedAlbums.length === 0 ? (
                   <View style={styles.emptyLibrary}>
                     <Music size={42} color={textSecondary} />
-                    <Text style={[styles.emptyTitle, { color: textPrimary }]}>Nenhuma playlist ainda</Text>
+                    <Text style={[styles.emptyTitle, { color: textPrimary }]}>{t('emptyPlaylistsTitle')}</Text>
                     <Text style={[styles.emptySub, { color: textSecondary }]}>
-                      Toque no ícone de download acima para baixar do YouTube Music ou transferir suas playlists do PC por Wi-Fi.
+                      {t('emptyPlaylistsSub')}
                     </Text>
                     <TouchableOpacity
                       onPress={() => switchHomeTab('ytm')}
                       style={[styles.ctaBtn, { backgroundColor: accentColor }]}
                     >
                       <Download size={16} color="#ffffff" />
-                      <Text style={styles.ctaBtnText}>Baixar ou Transferir do PC</Text>
+                      <Text style={styles.ctaBtnText}>{t('downloadOrTransferPc')}</Text>
                     </TouchableOpacity>
                   </View>
                 ) : (
@@ -4323,7 +4425,7 @@ function MainApp() {
                                 {item.title}
                               </Text>
                               <Text numberOfLines={1} style={[styles.albumCount, { color: textSecondary }]}>
-                                {item.tracks.length} música(s)
+                                {`${item.tracks.length} ${item.tracks.length === 1 ? t('songSingular') : t('songPlural')}`}
                               </Text>
                             </View>
                             <TouchableOpacity
@@ -4367,7 +4469,7 @@ function MainApp() {
                     onRefresh={handlePullRefresh}
                     tintColor={accentColor}
                     colors={[accentColor]}
-                    progressBackgroundColor={settings.lightTheme ? '#ffffff' : '#1b1d26'}
+                    progressBackgroundColor="#1b1d26"
                   />
                 }
                 contentContainerStyle={styles.listContent}
@@ -4392,12 +4494,12 @@ function MainApp() {
                       </View>
                       <View style={{ flex: 1, minWidth: 0 }}>
                         <Text numberOfLines={1} style={[styles.songTitle, { color: textPrimary }]}>
-                          Músicas favoritas
+                          {t('favoritesTitle')}
                         </Text>
                         <Text numberOfLines={1} style={[styles.songSub, { color: textSecondary }]}>
                           {favoriteTracks.length === 0
-                            ? 'Toque no coração para salvar músicas'
-                            : `${favoriteTracks.length} música(s) curtida(s)`}
+                            ? t('favoritesEmptySub')
+                            : t('favoritesLikedCount', { count: favoriteTracks.length })}
                         </Text>
                       </View>
                       <ChevronRight size={18} color={textSecondary} />
@@ -4407,9 +4509,9 @@ function MainApp() {
                 ListEmptyComponent={
                   <View style={styles.emptyLibrary}>
                     <Music size={42} color={textSecondary} />
-                    <Text style={[styles.emptyTitle, { color: textPrimary }]}>Nenhuma música ainda</Text>
+                    <Text style={[styles.emptyTitle, { color: textPrimary }]}>{t('emptySongsTitle')}</Text>
                     <Text style={[styles.emptySub, { color: textSecondary }]}>
-                      Baixe músicas do YouTube Music ou transfira do PC pelo botão de download acima.
+                      {t('emptySongsSub')}
                     </Text>
                   </View>
                 }
@@ -4440,16 +4542,16 @@ function MainApp() {
                     onRefresh={handlePullRefresh}
                     tintColor={accentColor}
                     colors={[accentColor]}
-                    progressBackgroundColor={settings.lightTheme ? '#ffffff' : '#1b1d26'}
+                    progressBackgroundColor="#1b1d26"
                   />
                 }
                 contentContainerStyle={styles.listContent}
                 ListEmptyComponent={
                   <View style={styles.emptyLibrary}>
                     <User size={42} color={textSecondary} />
-                    <Text style={[styles.emptyTitle, { color: textPrimary }]}>Nenhum cantor encontrado</Text>
+                    <Text style={[styles.emptyTitle, { color: textPrimary }]}>{t('emptyArtistsTitle')}</Text>
                     <Text style={[styles.emptySub, { color: textSecondary }]}>
-                      Suas músicas aparecerão organizadas automaticamente por cantor aqui.
+                      {t('emptyArtistsSub')}
                     </Text>
                   </View>
                 }
@@ -4458,13 +4560,13 @@ function MainApp() {
               </View>
             </HomePageSwipeLock>
 
-            {/* PAGE 3: EXPLORAR */}
+            {/* PAGE 3: EXPLORE */}
             <HomePageSwipeLock style={{ width: SCREEN_W, flex: 1 }}>
               <View style={{ flex: 1 }}>
                 {pagerNeighborsMounted && (
                 <ExploreView
                   accentRgb={accentRgb}
-                  lightTheme={settings.lightTheme}
+                  lightTheme={false}
                   currentOnlineVideoId={currentTrack?.onlineVideoId || null}
                   loadingVideoId={loadingOnlineVideoId}
                   isDownloading={isDownloading}
@@ -4492,16 +4594,18 @@ function MainApp() {
               <View>
                 <View style={[styles.ytmCard, { backgroundColor: cardBg, borderColor: borderCol }]}>
                   <Text style={[styles.ytmTitle, { color: textPrimary }]}>
-                    Baixar Playlist ou Música (Offline)
+                    {t('dlOfflineTitle')}
                   </Text>
                   <Text style={[styles.ytmDesc, { color: textSecondary }]}>
-                    Suporta YouTube, YouTube Music e Spotify (faixa, álbum ou playlist). Baixa em segundo plano ({settings.downloadFormat === 'mp3' ? 'MP3' : 'M4A rápido'}) com capa 1:1.
+                    {t('dlOfflineDesc', {
+                      format: settings.downloadFormat === 'mp3' ? 'MP3' : t('fmtM4aFastLabel'),
+                    })}
                   </Text>
 
                   <TextInput
                     value={ytmUrl}
                     onChangeText={setYtmUrl}
-                    placeholder="Cole o link do YouTube Music ou Spotify..."
+                    placeholder={t('dlUrlPlaceholder')}
                     placeholderTextColor={textSecondary}
                     autoCapitalize="none"
                     autoCorrect={false}
@@ -4511,12 +4615,12 @@ function MainApp() {
                   <TextInput
                     value={ytmPlaylistName}
                     onChangeText={setYtmPlaylistName}
-                    placeholder="Nome da playlist (opcional)"
+                    placeholder={t('dlPlaylistNamePlaceholder')}
                     placeholderTextColor={textSecondary}
                     style={[styles.ytmInput, { color: textPrimary, borderColor: borderCol }]}
                   />
 
-                  {/* Quick inline format switcher: M4A Rápido vs MP3 */}
+                  {/* Quick inline format switcher: Fast M4A vs MP3 */}
                   <View style={{ flexDirection: 'row', gap: 8 }}>
                     <TouchableOpacity
                       onPress={() => setSettings((s) => ({ ...s, downloadFormat: 'm4a' }))}
@@ -4540,7 +4644,7 @@ function MainApp() {
                           fontWeight: '800',
                         }}
                       >
-                        M4A (Rápido)
+                        {t('fmtM4aFast')}
                       </Text>
                     </TouchableOpacity>
                     <TouchableOpacity
@@ -4565,7 +4669,7 @@ function MainApp() {
                           fontWeight: '800',
                         }}
                       >
-                        MP3 (Universal)
+                        {t('fmtMp3Universal')}
                       </Text>
                     </TouchableOpacity>
                   </View>
@@ -4586,8 +4690,10 @@ function MainApp() {
                       <Download size={16} color="#ffffff" />
                       <Text style={styles.ytmBtnText}>
                         {isDownloading
-                          ? 'Adicionar à fila'
-                          : `Baixar ${settings.downloadFormat === 'mp3' ? 'MP3' : 'M4A'} + Capa`}
+                          ? t('addToQueueBtn')
+                          : t('downloadWithCoverBtn', {
+                              format: settings.downloadFormat === 'mp3' ? 'MP3' : 'M4A',
+                            })}
                       </Text>
                     </TouchableOpacity>
 
@@ -4601,13 +4707,13 @@ function MainApp() {
 
                   <DownloadQueueCard
                     accentRgb={accentRgb}
-                    lightTheme={settings.lightTheme}
+                    lightTheme={false}
                   />
 
                   {!!ytmStatusMsg && (
                     <Text
                       style={{
-                        color: ytmStatusMsg.startsWith('Erro') ? '#ff6b6b' : accentColor,
+                        color: ytmStatusMsg.startsWith('Err') ? '#ff6b6b' : accentColor,
                         fontSize: 12.5,
                         fontWeight: '700',
                         marginTop: 8,
@@ -4618,22 +4724,22 @@ function MainApp() {
                   )}
                 </View>
 
-                {/* Easy PC -> S23 Wi-Fi Transfer Card */}
+                {/* Easy PC -> Phone Wi-Fi Transfer Card */}
                 <View style={[styles.ytmCard, { backgroundColor: cardBg, borderColor: borderCol }]}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                     <Laptop size={18} color={accentColor} />
                     <Text style={[styles.ytmTitle, { color: textPrimary }]}>
-                      Transferir do PC (Wi-Fi)
+                      {t('pcTransferTitle')}
                     </Text>
                   </View>
                   <Text style={[styles.ytmDesc, { color: textSecondary }]}>
-                    Importa playlists do computador pela rede Wi-Fi direto para o dispositivo (pulando faixas já existentes). Também lê pastas de música copiadas localmente.
+                    {t('pcTransferDesc')}
                   </Text>
 
                   <TextInput
                     value={pcServerUrl}
                     onChangeText={setPcServerUrl}
-                    placeholder="http://IP-do-computador:8080"
+                    placeholder={t('pcServerPlaceholder')}
                     placeholderTextColor={textSecondary}
                     autoCapitalize="none"
                     autoCorrect={false}
@@ -4651,7 +4757,7 @@ function MainApp() {
                       ) : (
                         <RefreshCw size={15} color={textPrimary} />
                       )}
-                      <Text style={[styles.ytmBtnText, { color: textPrimary }]}>Ver playlists</Text>
+                      <Text style={[styles.ytmBtnText, { color: textPrimary }]}>{t('pcViewPlaylists')}</Text>
                     </TouchableOpacity>
 
                     <TouchableOpacity
@@ -4663,7 +4769,7 @@ function MainApp() {
                       ]}
                     >
                       <Download size={15} color="#ffffff" />
-                      <Text style={styles.ytmBtnText}>Transferir todas</Text>
+                      <Text style={styles.ytmBtnText}>{t('pcTransferAll')}</Text>
                     </TouchableOpacity>
                   </View>
 
@@ -4679,7 +4785,7 @@ function MainApp() {
                               {pl.name}
                             </Text>
                             <Text style={{ color: textSecondary, fontSize: 11.5 }}>
-                              {pl.trackCount} música(s)
+                              {`${pl.trackCount} ${pl.trackCount === 1 ? t('songSingular') : t('songPlural')}`}
                             </Text>
                           </View>
                           <TouchableOpacity
@@ -4687,7 +4793,7 @@ function MainApp() {
                             onPress={() => handleSyncFromPc(pl.name)}
                             style={[styles.pcPlBtn, { backgroundColor: accentColor, opacity: isDownloading ? 0.5 : 1 }]}
                           >
-                            <Text style={{ color: '#fff', fontSize: 12, fontWeight: '800' }}>Baixar</Text>
+                            <Text style={{ color: '#fff', fontSize: 12, fontWeight: '800' }}>{t('pcDownloadBtn')}</Text>
                           </TouchableOpacity>
                         </View>
                       ))}
@@ -4697,7 +4803,7 @@ function MainApp() {
                   {!!pcMsg && (
                     <Text
                       style={{
-                        color: pcMsg.startsWith('Erro') ? '#ff6b6b' : accentColor,
+                        color: pcMsg.startsWith('Err') ? '#ff6b6b' : accentColor,
                         fontSize: 12.5,
                         fontWeight: '700',
                         marginTop: 4,
@@ -4722,7 +4828,7 @@ function MainApp() {
         isPlaying={isPlaying}
         accentRgb={accentRgb}
         mirrorRgb={mirrorRgb}
-        lightTheme={settings.lightTheme}
+        lightTheme={false}
         showSkipButtons={Boolean(settings.miniPlayerSkipButtons)}
         miniStyle={settings.miniPlayerStyle}
         blurEnabled={appForeground && !showSelectionBar}
@@ -4798,7 +4904,7 @@ function MainApp() {
             ]}
           >
             <Trash2 size={21} color="#ffffff" />
-            <Text style={styles.selectionBarLabel}>Remover</Text>
+            <Text style={styles.selectionBarLabel}>{t('remove')}</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
@@ -4814,7 +4920,7 @@ function MainApp() {
             ]}
           >
             <ListPlus size={21} color="#ffffff" />
-            <Text style={styles.selectionBarLabel}>Playlist</Text>
+            <Text style={styles.selectionBarLabel}>{t('playlist')}</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
@@ -4830,7 +4936,7 @@ function MainApp() {
             ]}
           >
             <Share2 size={21} color="#ffffff" />
-            <Text style={styles.selectionBarLabel}>Compartilhar</Text>
+            <Text style={styles.selectionBarLabel}>{t('share')}</Text>
           </TouchableOpacity>
         </View>
       </Animated.View>
@@ -4846,7 +4952,7 @@ function MainApp() {
         prevTrack={prevTrack}
         nextTrack={nextTrack}
         next2Track={next2Track}
-        albumTitle={activeAlbum?.title || 'Biblioteca'}
+        albumTitle={activeAlbum?.title || t('library')}
         headerContextLabel={playerHeaderContextLabel}
         queue={queue}
         queueIndex={queueIndex}
@@ -4883,10 +4989,10 @@ function MainApp() {
         visible={true}
         title={
           coverPickerTarget?.kind === 'album'
-            ? 'Trocar capa da playlist'
+            ? t('changePlaylistCover')
             : coverPickerTarget?.kind === 'artist'
-              ? 'Trocar foto do cantor'
-              : 'Trocar capa da música'
+              ? t('changeArtistPhoto')
+              : t('changeTrackCover')
         }
         allTracks={allUniqueTracks}
         priorityTracks={
@@ -4901,7 +5007,7 @@ function MainApp() {
           coverPickerTarget?.kind === 'album' ? `collage_${coverPickerTarget.albumId}` : 'collage'
         }
         accentRgb={accentRgb}
-        lightTheme={settings.lightTheme}
+        lightTheme={false}
         onClose={() => setCoverPickerTarget(null)}
         onPickFromGallery={() => {
           if (coverPickerTarget?.kind === 'album') {
@@ -4931,7 +5037,7 @@ function MainApp() {
         targetAlbum={viewingAlbum}
         allLibraryTracks={allLibraryTracks}
         accentRgb={accentRgb}
-        lightTheme={settings.lightTheme}
+        lightTheme={false}
         isDownloading={isDownloading}
         downloadProgress={downloadProgress}
         onClose={() => setAddSongsOpen(false)}
@@ -5002,7 +5108,7 @@ function MainApp() {
           savePlaybackHistory([]).catch(() => {});
         }}
         onClose={() => setSettingsOpen(false)}
-        onUpdateSettings={(patch) => setSettings((s) => ({ ...s, ...patch }))}
+        onUpdateSettings={handleUpdateSettings}
         onUpdateYtDlp={updateYtDlpBinary}
         onRescanFolders={handleRescanLocal}
         missingLinksCount={missingLinksCount}
@@ -5034,7 +5140,7 @@ function MainApp() {
       <DraggableBottomSheet
         visible={batchPlaylistPickerOpen}
         onClose={() => setBatchPlaylistPickerOpen(false)}
-        lightTheme={settings.lightTheme}
+        lightTheme={false}
         maxHeightRatio={0.72}
         defaultOpenFraction={0.78}
         zIndex={82}
@@ -5042,10 +5148,10 @@ function MainApp() {
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
             <View style={{ flex: 1, minWidth: 0 }}>
               <Text numberOfLines={1} style={[styles.sheetTitle, { color: textPrimary, marginBottom: 0 }]}>
-                Adicionar em outra playlist
+                {t('addToAnotherPlaylist')}
               </Text>
               <Text numberOfLines={1} style={{ color: textSecondary, fontSize: 12, marginTop: 2 }}>
-                {albumSelectedTracks.length} música(s) selecionada(s)
+                {t('selectedSongsSub', { count: albumSelectedTracks.length })}
               </Text>
             </View>
             <TouchableOpacity
@@ -5060,7 +5166,7 @@ function MainApp() {
         <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 20 }}>
           {allSortedAlbums.filter((a) => a.id !== viewingAlbumId).length === 0 ? (
             <Text style={[styles.emptySub, { color: textSecondary, paddingVertical: 20 }]}>
-              Crie outra playlist na tela inicial para adicionar estas faixas.
+              {t('createAnotherPlaylistHint')}
             </Text>
           ) : (
             allSortedAlbums
@@ -5091,7 +5197,7 @@ function MainApp() {
                         {targetAlb.title}
                       </Text>
                       <Text numberOfLines={1} style={[styles.songSub, { color: textSecondary }]}>
-                        {targetAlb.tracks.length} música(s)
+                        {`${targetAlb.tracks.length} ${targetAlb.tracks.length === 1 ? t('songSingular') : t('songPlural')}`}
                       </Text>
                     </View>
                     <Plus size={18} color={accentColor} />
@@ -5108,7 +5214,7 @@ function MainApp() {
         onClose={() => {
           if (!batchLinkBusy) setBatchShareSheetOpen(false);
         }}
-        lightTheme={settings.lightTheme}
+        lightTheme={false}
         maxHeightRatio={0.44}
         defaultOpenFraction={0.95}
         zIndex={82}
@@ -5116,12 +5222,12 @@ function MainApp() {
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
             <View style={{ flex: 1, minWidth: 0 }}>
               <Text numberOfLines={1} style={[styles.sheetTitle, { color: textPrimary, marginBottom: 0 }]}>
-                Compartilhar selecionadas
+                {t('shareSelected')}
               </Text>
               <Text numberOfLines={1} style={{ color: textSecondary, fontSize: 12, marginTop: 2 }}>
                 {batchLinkBusy
-                  ? 'Procurando links no YouTube Music...'
-                  : `${albumSelectedTracks.length} música(s) selecionada(s)`}
+                  ? t('findingYtmLinks')
+                  : t('selectedSongsSub', { count: albumSelectedTracks.length })}
               </Text>
             </View>
             {batchLinkBusy ? (
@@ -5145,7 +5251,7 @@ function MainApp() {
           >
             <Share2 size={18} color={textPrimary} />
             <Text style={[styles.sheetItemText, { color: textPrimary }]}>
-              Compartilhar arquivos ({albumSelectedTracks.length})
+              {t('shareFilesCount', { count: albumSelectedTracks.length })}
             </Text>
           </TouchableOpacity>
 
@@ -5156,7 +5262,7 @@ function MainApp() {
           >
             <Link2 size={18} color={textPrimary} />
             <Text style={[styles.sheetItemText, { color: textPrimary }]}>
-              Compartilhar links do YouTube Music
+              {t('shareYtmLinks')}
             </Text>
           </TouchableOpacity>
 
@@ -5167,7 +5273,7 @@ function MainApp() {
           >
             <Copy size={18} color={textPrimary} />
             <Text style={[styles.sheetItemText, { color: textPrimary }]}>
-              Copiar links do YouTube Music
+              {t('copyYtmLinks')}
             </Text>
           </TouchableOpacity>
         </View>
@@ -5201,7 +5307,7 @@ function MainApp() {
             style={[
               styles.dialogBox,
               {
-                backgroundColor: settings.lightTheme ? '#ffffff' : '#181a22',
+                backgroundColor: '#181a22',
                 borderWidth: 1,
                 borderColor: borderCol,
               },
@@ -5222,7 +5328,7 @@ function MainApp() {
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={[styles.dialogTitle, { color: textPrimary, marginBottom: 0 }]}>
-                  Atualização disponível
+                  {t('updateAvailableModalTitle')}
                 </Text>
                 <Text style={{ color: accentColor, fontSize: 12.5, fontWeight: '800', marginTop: 1 }}>
                   {`v${availableUpdate?.currentVersion || appVersionInfo.versionName} → v${availableUpdate?.latestVersion || ''}`}
@@ -5245,7 +5351,7 @@ function MainApp() {
             {updateDownloadPct !== null && (
               <View style={{ gap: 6, marginVertical: 4 }}>
                 <Text style={{ color: textPrimary, fontSize: 12.5, fontWeight: '700' }}>
-                  {updateStatusText || `Baixando atualização (${updateDownloadPct}%)...`}
+                  {updateStatusText || t('downloadingUpdatePct', { pct: updateDownloadPct })}
                 </Text>
                 <View
                   style={{
@@ -5293,10 +5399,10 @@ function MainApp() {
               )}
               <Text style={{ color: '#ffffff', fontWeight: '800', fontSize: 14 }}>
                 {pendingApkPath
-                  ? 'Instalar APK baixado'
+                  ? t('installDownloadedApkBtn')
                   : updateDownloadPct !== null
-                    ? `Baixando (${updateDownloadPct}%)...`
-                    : 'Atualizar agora'}
+                    ? t('downloadingUpdatePct', { pct: updateDownloadPct })
+                    : t('updateNowBtn')}
               </Text>
             </TouchableOpacity>
 
@@ -5313,7 +5419,7 @@ function MainApp() {
                 style={[styles.dialogBtn, { flex: 1, backgroundColor: cardBg }]}
               >
                 <Text style={{ color: textPrimary, fontWeight: '700', fontSize: 13 }}>
-                  Ignorar
+                  {t('ignoreBtn')}
                 </Text>
               </TouchableOpacity>
               <TouchableOpacity
@@ -5321,12 +5427,12 @@ function MainApp() {
                 onPress={() => {
                   setUpdatePromptOpen(false);
                   setSettings((s) => ({ ...s, autoUpdateCheckDisabled: true }));
-                  showToast('Você pode checar atualizações nas Configurações');
+                  showToast(t('canCheckInSettingsToast'));
                 }}
                 style={[styles.dialogBtn, { flex: 1.4, backgroundColor: cardBg }]}
               >
                 <Text style={{ color: textSecondary, fontWeight: '700', fontSize: 12.5 }}>
-                  Não perguntar novamente
+                  {t('dontAskAgainBtn')}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -5342,13 +5448,13 @@ function MainApp() {
         onRequestClose={() => setNewAlbumOpen(false)}
       >
         <View style={styles.dialogBackdrop}>
-          <View style={[styles.dialogBox, { backgroundColor: settings.lightTheme ? '#fff' : '#181a22' }]}>
-            <Text style={[styles.dialogTitle, { color: textPrimary }]}>Nova playlist</Text>
+          <View style={[styles.dialogBox, { backgroundColor: '#181a22' }]}>
+            <Text style={[styles.dialogTitle, { color: textPrimary }]}>{t('newPlaylistTitle')}</Text>
             <TextInput
               value={newAlbumName}
               onChangeText={setNewAlbumName}
               autoFocus
-              placeholder="Nome da playlist..."
+              placeholder={t('playlistNamePlaceholder')}
               placeholderTextColor={textSecondary}
               style={[styles.dialogInput, { color: textPrimary, borderColor: borderCol }]}
             />
@@ -5357,27 +5463,27 @@ function MainApp() {
                 onPress={() => setNewAlbumOpen(false)}
                 style={[styles.dialogBtn, { backgroundColor: cardBg }]}
               >
-                <Text style={{ color: textPrimary, fontWeight: '700' }}>Cancelar</Text>
+                <Text style={{ color: textPrimary, fontWeight: '700' }}>{t('cancel')}</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={handleCreateAlbum}
                 style={[styles.dialogBtn, { backgroundColor: accentColor }]}
               >
-                <Text style={{ color: '#fff', fontWeight: '700' }}>Criar</Text>
+                <Text style={{ color: '#fff', fontWeight: '700' }}>{t('create')}</Text>
               </TouchableOpacity>
             </View>
           </View>
         </View>
       </Modal>
 
-      {/* Fluid One UI Draggable Home Song Options Sheet (Adicionar em playlist / Tocar a seguir / Trocar capa / Compartilhar) */}
+      {/* Fluid One UI Draggable Home Song Options Sheet */}
       <DraggableBottomSheet
         visible={homeMenuTrack !== null}
         onClose={() => {
           setHomeMenuTrack(null);
           setHomeMenuSubView('actions');
         }}
-        lightTheme={settings.lightTheme}
+        lightTheme={false}
         maxHeightRatio={homeMenuSubView === 'playlists' ? 0.72 : 0.56}
         defaultOpenFraction={homeMenuSubView === 'playlists' ? 0.78 : 0.96}
         zIndex={76}
@@ -5400,7 +5506,7 @@ function MainApp() {
             )}
             <View style={{ flex: 1, minWidth: 0 }}>
               <Text numberOfLines={1} style={[styles.sheetTitle, { color: textPrimary, marginBottom: 0 }]}>
-                {homeMenuSubView === 'playlists' ? 'Adicionar à playlist' : homeMenuTrack?.title || ''}
+                {homeMenuSubView === 'playlists' ? t('addToPlaylist') : homeMenuTrack?.title || ''}
               </Text>
               {!!homeMenuTrack?.artist && (
                 <Text numberOfLines={1} style={{ color: textSecondary, fontSize: 12, marginTop: 2 }}>
@@ -5424,7 +5530,7 @@ function MainApp() {
           <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 20 }}>
             {allSortedAlbums.length === 0 ? (
               <Text style={[styles.emptySub, { color: textSecondary, paddingVertical: 20 }]}>
-                Crie uma playlist primeiro usando o botão + na tela inicial.
+                {t('createPlaylistFirstHint')}
               </Text>
             ) : (
               allSortedAlbums.map((targetAlb) => {
@@ -5465,7 +5571,7 @@ function MainApp() {
                         {targetAlb.title}
                       </Text>
                       <Text numberOfLines={1} style={[styles.songSub, { color: textSecondary }]}>
-                        {targetAlb.tracks.length} música(s)
+                        {`${targetAlb.tracks.length} ${targetAlb.tracks.length === 1 ? t('songSingular') : t('songPlural')}`}
                       </Text>
                     </View>
                     {alreadyIn ? (
@@ -5497,8 +5603,8 @@ function MainApp() {
                 />
                 <Text style={[styles.sheetItemText, { color: textPrimary }]}>
                   {settings.likedTrackUris?.[homeMenuTrack.audioUri]
-                    ? 'Remover das favoritas'
-                    : 'Adicionar às favoritas'}
+                    ? t('removeFromFavorites')
+                    : t('addToFavorites')}
                 </Text>
               </TouchableOpacity>
             )}
@@ -5509,7 +5615,7 @@ function MainApp() {
             >
               <ListPlus size={18} color={textPrimary} />
               <Text style={[styles.sheetItemText, { color: textPrimary }]}>
-                Adicionar em uma playlist
+                {t('addToPlaylist')}
               </Text>
             </TouchableOpacity>
 
@@ -5538,7 +5644,7 @@ function MainApp() {
               }}
             >
               <Play size={18} color={textPrimary} />
-              <Text style={[styles.sheetItemText, { color: textPrimary }]}>Tocar a seguir</Text>
+              <Text style={[styles.sheetItemText, { color: textPrimary }]}>{t('playNext')}</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
@@ -5552,7 +5658,7 @@ function MainApp() {
             >
               <ImageIcon size={18} color={textPrimary} />
               <Text style={[styles.sheetItemText, { color: textPrimary }]}>
-                Trocar capa da música
+                {t('changeTrackCover')}
               </Text>
             </TouchableOpacity>
 
@@ -5566,7 +5672,7 @@ function MainApp() {
               }}
             >
               <Share2 size={18} color={textPrimary} />
-              <Text style={[styles.sheetItemText, { color: textPrimary }]}>Compartilhar</Text>
+              <Text style={[styles.sheetItemText, { color: textPrimary }]}>{t('share')}</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
@@ -5580,7 +5686,7 @@ function MainApp() {
             >
               <Trash2 size={18} color="#ff4d4d" />
               <Text style={[styles.sheetItemText, { color: '#ff4d4d' }]}>
-                Excluir música do aparelho
+                {t('deleteTrackFromDevice')}
               </Text>
             </TouchableOpacity>
           </ScrollView>
@@ -5591,7 +5697,7 @@ function MainApp() {
       <DraggableBottomSheet
         visible={albumMenuTarget !== null}
         onClose={() => setAlbumMenuTarget(null)}
-        lightTheme={settings.lightTheme}
+        lightTheme={false}
         maxHeightRatio={0.50}
         defaultOpenFraction={0.96}
         zIndex={75}
@@ -5619,7 +5725,7 @@ function MainApp() {
               }}
             >
               <Search size={18} color={textPrimary} />
-              <Text style={[styles.sheetItemText, { color: textPrimary }]}>Pesquisar músicas</Text>
+              <Text style={[styles.sheetItemText, { color: textPrimary }]}>{t('searchSongsAction')}</Text>
             </TouchableOpacity>
           )}
 
@@ -5634,7 +5740,7 @@ function MainApp() {
             }}
           >
             <Pencil size={18} color={textPrimary} />
-            <Text style={[styles.sheetItemText, { color: textPrimary }]}>Renomear playlist</Text>
+            <Text style={[styles.sheetItemText, { color: textPrimary }]}>{t('renamePlaylist')}</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
@@ -5647,7 +5753,7 @@ function MainApp() {
             }}
           >
             <ImageIcon size={18} color={textPrimary} />
-            <Text style={[styles.sheetItemText, { color: textPrimary }]}>Trocar foto da capa</Text>
+            <Text style={[styles.sheetItemText, { color: textPrimary }]}>{t('changeCoverPhoto')}</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
@@ -5663,7 +5769,7 @@ function MainApp() {
           >
             <Pin size={18} color={textPrimary} />
             <Text style={[styles.sheetItemText, { color: textPrimary }]}>
-              {albumMenuTarget?.pinned ? 'Desafixar do topo' : 'Fixar no topo'}
+              {albumMenuTarget?.pinned ? t('unpinFromTop') : t('pinToTop')}
             </Text>
           </TouchableOpacity>
 
@@ -5678,7 +5784,7 @@ function MainApp() {
           >
             <RefreshCw size={18} color={textPrimary} />
             <Text style={[styles.sheetItemText, { color: textPrimary }]}>
-              Atualizar músicas da playlist
+              {t('updatePlaylistSongs')}
             </Text>
           </TouchableOpacity>
 
@@ -5689,12 +5795,16 @@ function MainApp() {
               const { id, title, tracks } = albumMenuTarget;
               setAlbumMenuTarget(null);
               Alert.alert(
-                'Excluir playlist?',
-                `Deseja remover "${title}" (${tracks.length} música${tracks.length === 1 ? '' : 's'}) do Potlyfy?`,
+                t('deletePlaylistTitle'),
+                t('deletePlaylistMsg', {
+                  title,
+                  count: tracks.length,
+                  unit: tracks.length === 1 ? t('songSingular') : t('songPlural'),
+                }),
                 [
-                  { text: 'Cancelar', style: 'cancel' },
+                  { text: t('cancel'), style: 'cancel' },
                   {
-                    text: 'Excluir',
+                    text: t('delete'),
                     style: 'destructive',
                     onPress: () => {
                       markAlbumDeleted(title, id).catch(() => {});
@@ -5707,7 +5817,7 @@ function MainApp() {
             }}
           >
             <Trash2 size={18} color="#ff6b6b" />
-            <Text style={[styles.sheetItemText, { color: '#ff6b6b' }]}>Excluir playlist</Text>
+            <Text style={[styles.sheetItemText, { color: '#ff6b6b' }]}>{t('deletePlaylist')}</Text>
           </TouchableOpacity>
         </ScrollView>
       </DraggableBottomSheet>
@@ -5720,7 +5830,7 @@ function MainApp() {
           setArtistMenuSubView('actions');
           setArtistMergeQuery('');
         }}
-        lightTheme={settings.lightTheme}
+        lightTheme={false}
         maxHeightRatio={artistMenuSubView === 'merge' ? 0.78 : 0.46}
         defaultOpenFraction={artistMenuSubView === 'merge' ? 0.84 : 0.96}
         zIndex={75}
@@ -5743,7 +5853,7 @@ function MainApp() {
             )}
             <Text numberOfLines={1} style={[styles.sheetTitle, { color: textPrimary, flex: 1, marginBottom: 0 }]}>
               {artistMenuSubView === 'merge'
-                ? `Fundir "${artistMenuTarget?.name || ''}" com:`
+                ? t('mergeArtistHeader', { name: artistMenuTarget?.name || '' })
                 : artistMenuTarget?.name || ''}
             </Text>
             <TouchableOpacity
@@ -5771,7 +5881,7 @@ function MainApp() {
               <TextInput
                 value={artistMergeQuery}
                 onChangeText={setArtistMergeQuery}
-                placeholder="Buscar cantor de destino..."
+                placeholder={t('searchTargetArtistPlaceholder')}
                 placeholderTextColor={textSecondary}
                 style={[styles.searchExpandedInput, { color: textPrimary }]}
               />
@@ -5820,7 +5930,7 @@ function MainApp() {
                         {targetArt.name}
                       </Text>
                       <Text style={[styles.songSub, { color: textSecondary }]}>
-                        {targetArt.tracks.length} {targetArt.tracks.length === 1 ? 'música' : 'músicas'}
+                        {targetArt.tracks.length} {targetArt.tracks.length === 1 ? t('songSingular') : t('songPlural')}
                       </Text>
                     </View>
                   </TouchableOpacity>
@@ -5839,7 +5949,7 @@ function MainApp() {
               }}
             >
               <ImageIcon size={18} color={textPrimary} />
-              <Text style={[styles.sheetItemText, { color: textPrimary }]}>Trocar foto do cantor</Text>
+              <Text style={[styles.sheetItemText, { color: textPrimary }]}>{t('changeArtistPhoto')}</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
@@ -5853,7 +5963,7 @@ function MainApp() {
               }}
             >
               <Pencil size={18} color={textPrimary} />
-              <Text style={[styles.sheetItemText, { color: textPrimary }]}>Renomear cantor</Text>
+              <Text style={[styles.sheetItemText, { color: textPrimary }]}>{t('renameArtist')}</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
@@ -5865,7 +5975,7 @@ function MainApp() {
             >
               <GitMerge size={18} color={textPrimary} />
               <Text style={[styles.sheetItemText, { color: textPrimary }]}>
-                Fundir com outro cantor
+                {t('mergeWithAnotherArtist')}
               </Text>
             </TouchableOpacity>
 
@@ -5887,7 +5997,7 @@ function MainApp() {
                 >
                   <RotateCcw size={18} color={accentColor} />
                   <Text style={[styles.sheetItemText, { color: accentColor }]}>
-                    Desfazer fusões deste cantor
+                    {t('undoArtistMerges')}
                   </Text>
                 </TouchableOpacity>
               )}
@@ -5907,7 +6017,7 @@ function MainApp() {
               >
                 <RefreshCw size={18} color={textSecondary} />
                 <Text style={[styles.sheetItemText, { color: textSecondary }]}>
-                  Restaurar foto automática
+                  {t('restoreAutoPhoto')}
                 </Text>
               </TouchableOpacity>
             )}
@@ -5922,7 +6032,7 @@ function MainApp() {
               }}
             >
               <EyeOff size={18} color="#ff6b6b" />
-              <Text style={[styles.sheetItemText, { color: '#ff6b6b' }]}>Ocultar cantor</Text>
+              <Text style={[styles.sheetItemText, { color: '#ff6b6b' }]}>{t('hideArtist')}</Text>
             </TouchableOpacity>
           </ScrollView>
         )}
@@ -5932,7 +6042,7 @@ function MainApp() {
       <DraggableBottomSheet
         visible={onlineDownloadItem !== null}
         onClose={() => setOnlineDownloadItem(null)}
-        lightTheme={settings.lightTheme}
+        lightTheme={false}
         maxHeightRatio={0.65}
         defaultOpenFraction={0.72}
         zIndex={76}
@@ -5940,7 +6050,7 @@ function MainApp() {
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
             <View style={{ flex: 1, minWidth: 0 }}>
               <Text numberOfLines={1} style={[styles.sheetTitle, { color: textPrimary, marginBottom: 0 }]}>
-                Baixar música offline
+                {t('downloadOfflineTitle')}
               </Text>
               <Text numberOfLines={1} style={{ color: textSecondary, fontSize: 12 }}>
                 {onlineDownloadItem?.title || ''}
@@ -5961,12 +6071,12 @@ function MainApp() {
             onPress={() => {
               const item = onlineDownloadItem;
               setOnlineDownloadItem(null);
-              if (item) handleDownloadOnlineSingleToFolder(item, 'Explorar');
+              if (item) handleDownloadOnlineSingleToFolder(item, 'Explore');
             }}
           >
             <Download size={18} color={accentColor} />
             <Text style={[styles.sheetItemText, { color: accentColor }]}>
-              Pasta "Explorar" (rápido)
+              {t('exploreFolderFast')}
             </Text>
           </TouchableOpacity>
 
@@ -5992,7 +6102,7 @@ function MainApp() {
                   {alb.title}
                 </Text>
                 <Text style={[styles.songSub, { color: textSecondary }]}>
-                  {alb.tracks.length} música(s)
+                  {`${alb.tracks.length} ${alb.tracks.length === 1 ? t('songSingular') : t('songPlural')}`}
                 </Text>
               </View>
               <Download size={16} color={textSecondary} />
@@ -6009,8 +6119,8 @@ function MainApp() {
         onRequestClose={() => setRenameArtistTarget(null)}
       >
         <View style={styles.dialogBackdrop}>
-          <View style={[styles.dialogBox, { backgroundColor: settings.lightTheme ? '#fff' : '#181a22' }]}>
-            <Text style={[styles.dialogTitle, { color: textPrimary }]}>Renomear cantor</Text>
+          <View style={[styles.dialogBox, { backgroundColor: '#181a22' }]}>
+            <Text style={[styles.dialogTitle, { color: textPrimary }]}>{t('renameArtist')}</Text>
             <TextInput
               value={renameArtistInput}
               onChangeText={setRenameArtistInput}
@@ -6022,7 +6132,7 @@ function MainApp() {
                 onPress={() => setRenameArtistTarget(null)}
                 style={[styles.dialogBtn, { backgroundColor: cardBg }]}
               >
-                <Text style={{ color: textPrimary, fontWeight: '700' }}>Cancelar</Text>
+                <Text style={{ color: textPrimary, fontWeight: '700' }}>{t('cancel')}</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => {
@@ -6038,14 +6148,14 @@ function MainApp() {
                 }}
                 style={[styles.dialogBtn, { backgroundColor: accentColor }]}
               >
-                <Text style={{ color: '#fff', fontWeight: '700' }}>Salvar</Text>
+                <Text style={{ color: '#fff', fontWeight: '700' }}>{t('save')}</Text>
               </TouchableOpacity>
             </View>
           </View>
         </View>
       </Modal>
 
-      {/* Link Playlist URL Dialog (for 1-tap Atualizar músicas da playlist) */}
+      {/* Link Playlist URL Dialog (for 1-tap Update playlist songs) */}
       <Modal
         visible={linkPlaylistTarget !== null}
         transparent
@@ -6053,12 +6163,12 @@ function MainApp() {
         onRequestClose={() => setLinkPlaylistTarget(null)}
       >
         <View style={styles.dialogBackdrop}>
-          <View style={[styles.dialogBox, { backgroundColor: settings.lightTheme ? '#fff' : '#181a22' }]}>
+          <View style={[styles.dialogBox, { backgroundColor: '#181a22' }]}>
             <Text style={[styles.dialogTitle, { color: textPrimary }]}>
-              Vincular link da playlist
+              {t('linkPlaylistUrlTitle')}
             </Text>
             <Text style={{ color: textSecondary, fontSize: 12.5, marginBottom: 10 }}>
-              Cole o link do YouTube Music ou Spotify uma única vez. O Potlyfy vai salvar esse link e baixar somente as músicas novas!
+              {t('linkPlaylistUrlDesc')}
             </Text>
             <TextInput
               value={linkPlaylistInput}
@@ -6075,7 +6185,7 @@ function MainApp() {
                 onPress={() => setLinkPlaylistTarget(null)}
                 style={[styles.dialogBtn, { backgroundColor: cardBg }]}
               >
-                <Text style={{ color: textPrimary, fontWeight: '700' }}>Cancelar</Text>
+                <Text style={{ color: textPrimary, fontWeight: '700' }}>{t('cancel')}</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => {
@@ -6088,7 +6198,7 @@ function MainApp() {
                 }}
                 style={[styles.dialogBtn, { backgroundColor: accentColor }]}
               >
-                <Text style={{ color: '#fff', fontWeight: '700' }}>Atualizar</Text>
+                <Text style={{ color: '#fff', fontWeight: '700' }}>{t('update')}</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -6103,8 +6213,8 @@ function MainApp() {
         onRequestClose={() => setRenameAlbumTarget(null)}
       >
         <View style={styles.dialogBackdrop}>
-          <View style={[styles.dialogBox, { backgroundColor: settings.lightTheme ? '#fff' : '#181a22' }]}>
-            <Text style={[styles.dialogTitle, { color: textPrimary }]}>Renomear playlist</Text>
+          <View style={[styles.dialogBox, { backgroundColor: '#181a22' }]}>
+            <Text style={[styles.dialogTitle, { color: textPrimary }]}>{t('renamePlaylist')}</Text>
             <TextInput
               value={renameAlbumInput}
               onChangeText={setRenameAlbumInput}
@@ -6116,7 +6226,7 @@ function MainApp() {
                 onPress={() => setRenameAlbumTarget(null)}
                 style={[styles.dialogBtn, { backgroundColor: cardBg }]}
               >
-                <Text style={{ color: textPrimary, fontWeight: '700' }}>Cancelar</Text>
+                <Text style={{ color: textPrimary, fontWeight: '700' }}>{t('cancel')}</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => {
@@ -6131,13 +6241,14 @@ function MainApp() {
                 }}
                 style={[styles.dialogBtn, { backgroundColor: accentColor }]}
               >
-                <Text style={{ color: '#fff', fontWeight: '700' }}>Salvar</Text>
+                <Text style={{ color: '#fff', fontWeight: '700' }}>{t('save')}</Text>
               </TouchableOpacity>
             </View>
           </View>
         </View>
       </Modal>
     </View>
+    </LanguageProvider>
   );
 }
 

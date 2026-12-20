@@ -82,7 +82,10 @@ export function lightLevelToIntensity(level: number): number {
   return Math.round(clamped * 17) / 100; // 0, 0.17, 0.34, 0.51, 0.68, 0.85
 }
 
+export type AppLanguage = 'en' | 'pt';
+
 export interface AppSettings {
+  language: AppLanguage; // 'en' (default) | 'pt'
   playbackSpeed: number; // 0.5 to 2.0
   crossfadeSec: number; // 0 to 12
   skipSilence: boolean;
@@ -204,6 +207,7 @@ export interface ColorResult {
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  language: 'en',
   playbackSpeed: 1.0,
   crossfadeSec: 0,
   skipSilence: false,

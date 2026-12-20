@@ -44,6 +44,7 @@ import {
 } from '../native/YtmDownloader';
 import { formatTime } from './LiquidWaveBar';
 import { DraggableBottomSheet } from './DraggableBottomSheet';
+import { useI18n } from '../i18n/translations';
 
 const DISCO_CACHE_KEY = '@potlyfy_artist_disco_v1';
 const DISCO_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -173,6 +174,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = React.memo(
     onSearchArtistOnline,
     onOpenReleaseAsAlbum,
   }) => {
+    const { t, lang } = useI18n();
     const [menuTrack, setMenuTrack] = useState<Track | null>(null);
     const [menuSubView, setMenuSubView] = useState<'actions' | 'playlists'>('actions');
     const [officialReleases, setOfficialReleases] = useState<OfficialArtistRelease[]>(
@@ -259,21 +261,21 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = React.memo(
 
     const [ar, ag, ab] = accentRgb;
     const accentColor = `rgb(${ar},${ag},${ab})`;
-    const textPrimary = lightTheme ? '#141318' : '#f5f6f8';
-    const textSecondary = lightTheme ? '#6e6c78' : 'rgba(245,246,248,0.62)';
-    const cardBg = lightTheme ? 'rgba(255,255,255,0.78)' : 'rgba(255,255,255,0.06)';
-    const borderCol = lightTheme ? 'rgba(0,0,0,0.08)' : 'rgba(255,255,255,0.09)';
+    const textPrimary = '#f5f6f8';
+    const textSecondary = 'rgba(245,246,248,0.62)';
+    const cardBg = 'rgba(255,255,255,0.06)';
+    const borderCol = 'rgba(255,255,255,0.09)';
 
     const orderedTracks = useMemo(() => {
       const t0 = Date.now();
       const res = orderTracksByAlbumProximity(artist.tracks);
-      recordPerfEvent('artists', `Agrupar álbuns: ${artist.name}`, Date.now() - t0, `${res.length} faixas`);
+      recordPerfEvent('artists', `Group albums: ${artist.name}`, Date.now() - t0, `${res.length} tracks`);
       return res;
     }, [artist.tracks, artist.name]);
 
     const discography = useMemo(
       () => groupArtistDiscography(orderedTracks, officialReleases),
-      [orderedTracks, officialReleases]
+      [orderedTracks, officialReleases, lang]
     );
 
     const handlePressRelease = useCallback(
@@ -397,7 +399,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = React.memo(
                 </TouchableOpacity>
                 <Text style={[styles.heroTitle, { color: textPrimary }]}>{artist.name}</Text>
                 <Text style={[styles.heroSub, { color: textSecondary }]}>
-                  {orderedTracks.length} {orderedTracks.length === 1 ? 'música' : 'músicas'}
+                  {orderedTracks.length} {orderedTracks.length === 1 ? t('songSingular') : t('songPlural')}
                 </Text>
 
                 <View style={styles.actionRow}>
@@ -443,11 +445,11 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = React.memo(
                 </View>
               </View>
 
-              {/* Álbuns Horizontal Carousel (from downloaded tracks clustered by coverHash/album tag) */}
+              {/* Albums Horizontal Carousel */}
               {discography.albums.length > 0 && (
                 <View style={styles.discogSection}>
                   <View style={styles.discogHeaderRow}>
-                    <Text style={[styles.discogTitle, { color: textPrimary }]}>Álbuns</Text>
+                    <Text style={[styles.discogTitle, { color: textPrimary }]}>{t('albumsHeading')}</Text>
                   </View>
                   <ScrollView
                     horizontal
@@ -481,11 +483,11 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = React.memo(
                 </View>
               )}
 
-              {/* Singles e EPs Horizontal Carousel */}
+              {/* Singles & EPs Horizontal Carousel */}
               {discography.singlesAndEps.length > 0 && (
                 <View style={styles.discogSection}>
                   <View style={styles.discogHeaderRow}>
-                    <Text style={[styles.discogTitle, { color: textPrimary }]}>Singles e EPs</Text>
+                    <Text style={[styles.discogTitle, { color: textPrimary }]}>{t('singlesAndEpsHeading')}</Text>
                     <ChevronRight size={18} color={textSecondary} />
                   </View>
                   <ScrollView
@@ -522,7 +524,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = React.memo(
 
               {orderedTracks.length > 0 && (
                 <Text style={[styles.allSongsHeading, { color: textPrimary }]}>
-                  Músicas
+                  {t('songsHeading')}
                 </Text>
               )}
             </View>
@@ -535,7 +537,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = React.memo(
             setMenuTrack(null);
             setMenuSubView('actions');
           }}
-          lightTheme={lightTheme}
+          lightTheme={false}
           maxHeightRatio={0.68}
           defaultOpenFraction={0.64}
           header={
@@ -567,7 +569,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = React.memo(
                     <ChevronLeft size={18} color={textPrimary} />
                   </TouchableOpacity>
                   <Text style={[styles.subHeaderTitle, { color: textPrimary }]}>
-                    Adicionar em uma playlist
+                    {t('addToPlaylist')}
                   </Text>
                 </View>
               )
@@ -593,8 +595,8 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = React.memo(
                     />
                     <Text style={[styles.menuItemText, { color: textPrimary }]}>
                       {likedTrackUris?.[menuTrack.audioUri]
-                        ? 'Remover das favoritas'
-                        : 'Adicionar às favoritas'}
+                        ? t('removeFromFavorites')
+                        : t('addToFavorites')}
                     </Text>
                   </TouchableOpacity>
                 )}
@@ -608,7 +610,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = React.memo(
                 >
                   <Play size={18} color={textPrimary} />
                   <Text style={[styles.menuItemText, { color: textPrimary }]}>
-                    Tocar a seguir
+                    {t('playNext')}
                   </Text>
                 </TouchableOpacity>
 
@@ -618,7 +620,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = React.memo(
                 >
                   <ListPlus size={18} color={textPrimary} />
                   <Text style={[styles.menuItemText, { color: textPrimary }]}>
-                    Adicionar em uma playlist
+                    {t('addToPlaylist')}
                   </Text>
                 </TouchableOpacity>
 
@@ -633,7 +635,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = React.memo(
                   >
                     <ImageIcon size={18} color={textPrimary} />
                     <Text style={[styles.menuItemText, { color: textPrimary }]}>
-                      Trocar capa da música
+                      {t('changeTrackCover')}
                     </Text>
                   </TouchableOpacity>
                 )}
@@ -648,7 +650,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = React.memo(
                 >
                   <Share2 size={18} color={textPrimary} />
                   <Text style={[styles.menuItemText, { color: textPrimary }]}>
-                    Compartilhar arquivo
+                    {t('shareFile')}
                   </Text>
                 </TouchableOpacity>
 
@@ -663,7 +665,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = React.memo(
                   >
                     <Trash2 size={18} color="#ff4d4d" />
                     <Text style={[styles.menuItemText, { color: '#ff4d4d' }]}>
-                      Excluir música do aparelho
+                      {t('deleteTrackFromDevice')}
                     </Text>
                   </TouchableOpacity>
                 )}
@@ -699,7 +701,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = React.memo(
                             {alb.title}
                           </Text>
                           <Text style={{ fontSize: 12, color: textSecondary }}>
-                            {alb.tracks.length} música(s)
+                            {`${alb.tracks.length} ${alb.tracks.length === 1 ? t('songSingular') : t('songPlural')}`}
                           </Text>
                         </View>
                         {alreadyIn && <Check size={18} color={accentColor} />}

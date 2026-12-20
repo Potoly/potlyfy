@@ -35,6 +35,7 @@ import type { Album, MiniPlayerStyleConfig, Track } from '../types/music';
 import { formatTime } from './LiquidWaveBar';
 import { DraggableBottomSheet } from './DraggableBottomSheet';
 import { PillFastScroller, type PillFastScrollerHandle } from './PillFastScroller';
+import { useI18n } from '../i18n/translations';
 
 function formatTotalDuration(totalSec: number): string {
   if (!Number.isFinite(totalSec) || totalSec <= 0) return '';
@@ -117,6 +118,7 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = React.memo(({
   miniStyle,
   mirrorRgb,
 }) => {
+  const { t } = useI18n();
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [editingTitleInline, setEditingTitleInline] = useState(false);
@@ -314,10 +316,10 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = React.memo(({
 
   const [ar, ag, ab] = accentRgb;
   const accentColor = `rgb(${ar},${ag},${ab})`;
-  const textPrimary = lightTheme ? '#141318' : '#f5f6f8';
-  const textSecondary = lightTheme ? '#6e6c78' : 'rgba(245,246,248,0.62)';
-  const cardBg = lightTheme ? 'rgba(255,255,255,0.78)' : 'rgba(255,255,255,0.06)';
-  const borderCol = lightTheme ? 'rgba(0,0,0,0.08)' : 'rgba(255,255,255,0.09)';
+  const textPrimary = '#f5f6f8';
+  const textSecondary = 'rgba(245,246,248,0.62)';
+  const cardBg = 'rgba(255,255,255,0.06)';
+  const borderCol = 'rgba(255,255,255,0.09)';
 
   const lastTrack = album.lastTrackId
     ? album.tracks.find((t) => t.id === album.lastTrackId && !t.disabled)
@@ -353,10 +355,10 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = React.memo(({
             </TouchableOpacity>
             <Text style={[styles.selectCountTitle, { color: textPrimary }]}>
               {selectedIds.length === 0
-                ? 'Selecionar músicas'
+                ? t('selectSongs')
                 : selectedIds.length === 1
-                  ? '1 selecionada'
-                  : `${selectedIds.length} selecionadas`}
+                  ? t('selectedOne')
+                  : t('selectedMany', { count: selectedIds.length })}
             </Text>
           </View>
 
@@ -396,8 +398,8 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = React.memo(({
               }}
             >
               {selectedIds.length >= indexedTracks.length && indexedTracks.length > 0
-                ? 'Limpar'
-                : 'Todas'}
+                ? t('clear')
+                : t('all')}
             </Text>
           </TouchableOpacity>
         </View>
@@ -433,7 +435,7 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = React.memo(({
                 value={albumQuery}
                 onChangeText={setAlbumQuery}
                 autoFocus
-                placeholder="Pesquisar nesta playlist..."
+                placeholder={t('searchInPlaylistPlaceholder')}
                 placeholderTextColor={textSecondary}
                 style={{ flex: 1, fontSize: 14, color: textPrimary, paddingVertical: 0 }}
               />
@@ -526,7 +528,7 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = React.memo(({
                       returnKeyType="done"
                       onSubmitEditing={commitInlineTitle}
                       onBlur={commitInlineTitle}
-                      placeholder="Nome da playlist..."
+                      placeholder={t('playlistNamePlaceholder')}
                       placeholderTextColor={textSecondary}
                       style={[styles.inlineRenameInput, { color: textPrimary }]}
                     />
@@ -564,7 +566,7 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = React.memo(({
               )}
 
               <Text style={[styles.heroSub, { color: textSecondary }]}>
-                {`${album.tracks.length} ${album.tracks.length === 1 ? 'música' : 'músicas'}${totalDurationLabel ? ` • ${totalDurationLabel}` : ''}`}
+                {`${album.tracks.length} ${album.tracks.length === 1 ? t('songSingular') : t('songPlural')}${totalDurationLabel ? ` • ${totalDurationLabel}` : ''}`}
               </Text>
             </View>
 
@@ -617,13 +619,13 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = React.memo(({
             {lastTrack && (
               <View style={[styles.resumeCard, { backgroundColor: cardBg, borderColor: borderCol }]}>
                 <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text style={[styles.resumeHeading, { color: textPrimary }]}>Retomar playlist</Text>
+                  <Text style={[styles.resumeHeading, { color: textPrimary }]}>{t('resumePlaylist')}</Text>
                   <Text numberOfLines={1} style={[styles.resumeSub, { color: textSecondary }]}>
                     {lastTrack.title} • {lastTrack.artist}
                   </Text>
                 </View>
                 <TouchableOpacity onPress={onResumeAlbum} style={styles.resumePill}>
-                  <Text style={styles.resumePillText}>Retomar</Text>
+                  <Text style={styles.resumePillText}>{t('resumeBtn')}</Text>
                 </TouchableOpacity>
               </View>
             )}
@@ -633,12 +635,12 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = React.memo(({
         ListEmptyComponent={
           <View style={styles.emptyBox}>
             <Text style={[styles.emptyTitle, { color: textPrimary }]}>
-              {searchOpen && albumQuery.trim() ? 'Nenhuma música encontrada' : 'Playlist vazia'}
+              {searchOpen && albumQuery.trim() ? t('noSongsFound') : t('emptyPlaylistTitle')}
             </Text>
             <Text style={[styles.emptySub, { color: textSecondary }]}>
               {searchOpen && albumQuery.trim()
-                ? 'Tente outro termo para buscar nesta playlist.'
-                : 'Toque no botão + acima para colar o link de uma música do YouTube Music ou escolher da biblioteca.'}
+                ? t('tryAnotherSearch')
+                : t('emptyPlaylistSub')}
             </Text>
           </View>
         }
@@ -752,7 +754,7 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = React.memo(({
           setMenuTrack(null);
           setMenuSubView('actions');
         }}
-        lightTheme={lightTheme}
+        lightTheme={false}
         maxHeightRatio={menuSubView === 'playlists' ? 0.72 : 0.62}
         defaultOpenFraction={menuSubView === 'playlists' ? 0.78 : 0.96}
         zIndex={70}
@@ -775,7 +777,7 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = React.memo(({
             )}
             <View style={{ flex: 1, minWidth: 0 }}>
               <Text numberOfLines={1} style={[styles.sheetTitle, { color: textPrimary }]}>
-                {menuSubView === 'playlists' ? 'Adicionar à playlist' : menuTrack?.title || ''}
+                {menuSubView === 'playlists' ? t('addToPlaylist') : menuTrack?.title || ''}
               </Text>
               {!!menuTrack?.artist && (
                 <Text numberOfLines={1} style={[styles.sheetSub, { color: textSecondary }]}>
@@ -799,7 +801,7 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = React.memo(({
           <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 20 }}>
             {allAlbums.filter((a) => a.id !== album.id).length === 0 ? (
               <Text style={[styles.emptySub, { color: textSecondary, paddingVertical: 20 }]}>
-                Crie outra playlist na tela inicial para adicionar esta faixa.
+                {t('createAnotherPlaylistHint')}
               </Text>
             ) : (
               allAlbums
@@ -833,7 +835,7 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = React.memo(({
                           {targetAlb.title}
                         </Text>
                         <Text numberOfLines={1} style={[styles.trackArtist, { color: textSecondary }]}>
-                          {targetAlb.tracks.length} música(s)
+                          {`${targetAlb.tracks.length} ${targetAlb.tracks.length === 1 ? t('songSingular') : t('songPlural')}`}
                         </Text>
                       </View>
                       {alreadyIn ? (
@@ -865,8 +867,8 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = React.memo(({
                 />
                 <Text style={[styles.sheetItemText, { color: textPrimary }]}>
                   {likedTrackUris?.[menuTrack.audioUri]
-                    ? 'Remover das favoritas'
-                    : 'Adicionar às favoritas'}
+                    ? t('removeFromFavorites')
+                    : t('addToFavorites')}
                 </Text>
               </TouchableOpacity>
             )}
@@ -880,7 +882,7 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = React.memo(({
               }}
             >
               <Play size={18} color={textPrimary} />
-              <Text style={[styles.sheetItemText, { color: textPrimary }]}>Tocar a seguir</Text>
+              <Text style={[styles.sheetItemText, { color: textPrimary }]}>{t('playNext')}</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
@@ -889,7 +891,7 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = React.memo(({
             >
               <ListPlus size={18} color={textPrimary} />
               <Text style={[styles.sheetItemText, { color: textPrimary }]}>
-                Adicionar em outra playlist
+                {t('addToAnotherPlaylist')}
               </Text>
             </TouchableOpacity>
 
@@ -905,7 +907,7 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = React.memo(({
               >
                 <ImageIcon size={18} color={textPrimary} />
                 <Text style={[styles.sheetItemText, { color: textPrimary }]}>
-                  Trocar capa da música
+                  {t('changeTrackCover')}
                 </Text>
               </TouchableOpacity>
             )}
@@ -920,7 +922,7 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = React.memo(({
               }}
             >
               <Share2 size={18} color={textPrimary} />
-              <Text style={[styles.sheetItemText, { color: textPrimary }]}>Compartilhar</Text>
+              <Text style={[styles.sheetItemText, { color: textPrimary }]}>{t('share')}</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
@@ -933,7 +935,7 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = React.memo(({
             >
               <Music size={18} color={textPrimary} />
               <Text style={[styles.sheetItemText, { color: textPrimary }]}>
-                {menuTrack?.disabled ? 'Parar de ignorar' : 'Ignorar (pular na fila)'}
+                {menuTrack?.disabled ? t('stopIgnoring') : t('ignoreTrack')}
               </Text>
             </TouchableOpacity>
 
@@ -947,7 +949,7 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = React.memo(({
             >
               <X size={18} color="#ff8e8e" />
               <Text style={[styles.sheetItemText, { color: '#ff8e8e' }]}>
-                Remover desta playlist
+                {t('removeFromPlaylist')}
               </Text>
             </TouchableOpacity>
 
@@ -963,7 +965,7 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = React.memo(({
               >
                 <Trash2 size={18} color="#ff4d4d" />
                 <Text style={[styles.sheetItemText, { color: '#ff4d4d' }]}>
-                  Excluir música do aparelho
+                  {t('deleteTrackFromDevice')}
                 </Text>
               </TouchableOpacity>
             )}

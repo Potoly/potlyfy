@@ -79,7 +79,7 @@ export async function checkForGitHubUpdate(): Promise<GitHubUpdateInfo> {
       signal: controller.signal,
     });
     if (!resp.ok) {
-      throw new Error(`GitHub respondeu HTTP ${resp.status}`);
+      throw new Error(`GitHub HTTP ${resp.status}`);
     }
     const json = await resp.json();
     const tagName = String(json?.tag_name || '').trim();

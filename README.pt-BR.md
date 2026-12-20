@@ -22,8 +22,8 @@ Escolha o APK correspondente à arquitetura do seu celular na página de [Releas
 
 | Arquitetura | Arquivo | Recomendado para |
 | :--- | :--- | :--- |
-| **`arm64-v8a` (64-bit)** | `Potlyfy-v1.8.0-arm64.apk` | Maioria dos celulares modernos (Galaxy S23/S24/S24 Ultra, linha A recente, etc.) |
-| **`armeabi-v7a` (32-bit)** | `Potlyfy-v1.8.0-32bit.apk` | Aparelhos mais antigos com sistema 32-bit (ex.: Galaxy J7) |
+| **`arm64-v8a` (64-bit)** | `Potlyfy-v1.9.0-arm64.apk` | Maioria dos celulares modernos (Galaxy S23/S24/S24 Ultra, linha A recente, etc.) |
+| **`armeabi-v7a` (32-bit)** | `Potlyfy-v1.9.0-32bit.apk` | Aparelhos mais antigos com sistema 32-bit (ex.: Galaxy J7) |
 
 Após instalado, o Potlyfy verifica novas versões automaticamente e atualiza por dentro do app em **Configurações → Checar atualizações no GitHub** (detectando a arquitetura correta do aparelho).
 

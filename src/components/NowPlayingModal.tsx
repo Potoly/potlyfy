@@ -39,6 +39,7 @@ import {
 import type { AppSettings, Track } from '../types/music';
 import { FrostedMirrorBg } from './FrostedMirrorBg';
 import { LiquidWaveBar, formatTime } from './LiquidWaveBar';
+import { useI18n } from '../i18n/translations';
 
 const { width: SCREEN_W, height: SCREEN_H } = Dimensions.get('window');
 // Exact pixel-centered continuous 5-card carousel geometry
@@ -322,6 +323,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
     onCopyLink,
   }) => {
     const insets = useSafeAreaInsets();
+    const { t, lang } = useI18n();
     const [popupMounted, setPopupMounted] = useState(false);
     const [popupOpen, setPopupOpen] = useState(false);
     const [queueOpen, setQueueOpen] = useState(false);
@@ -845,10 +847,10 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
 
     const [ar, ag, ab] = accentRgb;
     const accentColor = `rgb(${ar},${ag},${ab})`;
-    const textPrimary = settings.lightTheme ? '#141318' : '#f5f6f8';
-    const textSecondary = settings.lightTheme ? '#6e6c78' : 'rgba(245,246,248,0.62)';
-    const btnBg = settings.lightTheme ? 'rgba(0,0,0,0.06)' : 'rgba(255,255,255,0.10)';
-    const btnBorder = settings.lightTheme ? 'rgba(0,0,0,0.08)' : 'rgba(255,255,255,0.10)';
+    const textPrimary = '#f5f6f8';
+    const textSecondary = 'rgba(245,246,248,0.62)';
+    const btnBg = 'rgba(255,255,255,0.10)';
+    const btnBorder = 'rgba(255,255,255,0.10)';
 
     const renderQueueItem = useCallback(
       ({ item, index }: { item: Track; index: number }) => (
@@ -927,7 +929,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
             mirrorRgb={mirrorRgb}
             intensity={settings.lightIntensity}
             blurPx={settings.lightBlur}
-            lightTheme={settings.lightTheme}
+            lightTheme={false}
           />
 
           {/* Header: < [Playlist name / Cantor / empty]   ...   v */}
@@ -1071,7 +1073,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
             playbackSpeed={settings.playbackSpeed}
             deviceVolume={deviceVolume}
             accentRgb={accentRgb}
-            lightTheme={settings.lightTheme}
+            lightTheme={false}
             onSeek={onSeek}
           />
 
@@ -1177,15 +1179,11 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
               <View
                 style={[
                   styles.pullDash,
-                  {
-                    backgroundColor: settings.lightTheme
-                      ? 'rgba(20,19,24,0.32)'
-                      : 'rgba(255,255,255,0.36)',
-                  },
+                  { backgroundColor: 'rgba(255,255,255,0.36)' },
                 ]}
               />
               <Text numberOfLines={1} style={[styles.pullLabel, { color: textSecondary }]}>
-                Fila
+                {t('queueLabel')}
               </Text>
             </TouchableOpacity>
           </View>
@@ -1203,9 +1201,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
                   styles.popupMenu,
                   {
                     top: insets.top + 62,
-                    backgroundColor: settings.lightTheme
-                      ? 'rgba(255,255,255,0.96)'
-                      : 'rgba(24,25,32,0.97)',
+                    backgroundColor: 'rgba(24,25,32,0.97)',
                     borderColor: btnBorder,
                     opacity: popupAnim,
                     transform: [
@@ -1226,11 +1222,11 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
                 ]}
               >
                 <Text style={[styles.popupHeader, { color: textSecondary }]}>
-                  Configurações da música
+                  {t('songSettingsHeader')}
                 </Text>
 
                 <View style={styles.popupRow}>
-                  <Text style={[styles.popupLabel, { color: textPrimary }]}>Velocidade</Text>
+                  <Text style={[styles.popupLabel, { color: textPrimary }]}>{t('speedLabel')}</Text>
                   <View style={styles.stepperRow}>
                     <TouchableOpacity
                       style={[styles.stepBtn, { backgroundColor: btnBg }]}
@@ -1246,7 +1242,9 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
                       <Text style={[styles.stepText, { color: textPrimary }]}>-</Text>
                     </TouchableOpacity>
                     <Text style={[styles.stepVal, { color: accentColor }]}>
-                      {settings.playbackSpeed.toFixed(1).replace('.', ',')}x
+                      {lang === 'pt'
+                        ? `${settings.playbackSpeed.toFixed(1).replace('.', ',')}x`
+                        : `${settings.playbackSpeed.toFixed(1)}x`}
                     </Text>
                     <TouchableOpacity
                       style={[styles.stepBtn, { backgroundColor: btnBg }]}
@@ -1265,7 +1263,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
                 </View>
 
                 <View style={styles.popupRow}>
-                  <Text style={[styles.popupLabel, { color: textPrimary }]}>Fade entre faixas</Text>
+                  <Text style={[styles.popupLabel, { color: textPrimary }]}>{t('crossfadeShortLabel')}</Text>
                   <View style={styles.stepperRow}>
                     <TouchableOpacity
                       style={[styles.stepBtn, { backgroundColor: btnBg }]}
@@ -1278,7 +1276,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
                       <Text style={[styles.stepText, { color: textPrimary }]}>-</Text>
                     </TouchableOpacity>
                     <Text style={[styles.stepVal, { color: accentColor }]}>
-                      {settings.crossfadeSec === 0 ? 'Off' : `${settings.crossfadeSec}s`}
+                      {settings.crossfadeSec === 0 ? t('off') : `${settings.crossfadeSec}s`}
                     </Text>
                     <TouchableOpacity
                       style={[styles.stepBtn, { backgroundColor: btnBg }]}
@@ -1298,7 +1296,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
                 <TouchableOpacity style={styles.popupAction} onPress={() => openMetaEditor('title')}>
                   <Pencil size={16} color={textPrimary} />
                   <Text style={[styles.popupActionText, { color: textPrimary }]}>
-                    Editar nome da música
+                    {t('editSongTitle')}
                   </Text>
                 </TouchableOpacity>
 
@@ -1308,7 +1306,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
                 >
                   <User size={16} color={textPrimary} />
                   <Text style={[styles.popupActionText, { color: textPrimary }]}>
-                    Editar nome do artista
+                    {t('editArtistName')}
                   </Text>
                 </TouchableOpacity>
 
@@ -1321,7 +1319,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
                 >
                   <ImageIcon size={16} color={textPrimary} />
                   <Text style={[styles.popupActionText, { color: textPrimary }]}>
-                    Trocar capa da música
+                    {t('changeTrackCover')}
                   </Text>
                 </TouchableOpacity>
 
@@ -1339,7 +1337,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
                       >
                         <Share2 size={16} color={textPrimary} />
                         <Text style={[styles.popupActionText, { color: textPrimary }]}>
-                          Compartilhar arquivo
+                          {t('shareFile')}
                         </Text>
                       </TouchableOpacity>
                     )}
@@ -1354,7 +1352,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
                       >
                         <Link2 size={16} color={textPrimary} />
                         <Text style={[styles.popupActionText, { color: textPrimary }]}>
-                          Compartilhar link
+                          {t('shareLink')}
                         </Text>
                       </TouchableOpacity>
                     )}
@@ -1369,7 +1367,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
                       >
                         <Copy size={16} color={textPrimary} />
                         <Text style={[styles.popupActionText, { color: textPrimary }]}>
-                          Copiar link
+                          {t('copyLink')}
                         </Text>
                       </TouchableOpacity>
                     )}
@@ -1406,7 +1404,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
                 {
                   height: QUEUE_SHEET_H,
                   paddingBottom: Math.max(insets.bottom, 16),
-                  backgroundColor: settings.lightTheme ? '#f5f6fa' : '#14151c',
+                  backgroundColor: '#14151c',
                   borderColor: btnBorder,
                   transform: [{ translateY: queueY }],
                 },
@@ -1417,10 +1415,13 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
                 <View style={styles.drawerTitleRow}>
                   <View>
                     <Text style={[styles.drawerTitle, { color: textPrimary }]}>
-                      Fila de reprodução
+                      {t('playbackQueueTitle')}
                     </Text>
                     <Text style={[styles.drawerSub, { color: textSecondary }]}>
-                      Tocando de {albumTitle || 'Biblioteca'} • {queue.length} faixa(s)
+                      {t('playingFromQueueSub', {
+                        source: albumTitle || t('library'),
+                        count: queue.length,
+                      })}
                     </Text>
                   </View>
                   <TouchableOpacity
@@ -1460,17 +1461,17 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
               <View
                 style={[
                   styles.dialogBox,
-                  { backgroundColor: settings.lightTheme ? '#ffffff' : '#1b1d26' },
+                  { backgroundColor: '#1b1d26' },
                 ]}
               >
                 <Text style={[styles.dialogTitle, { color: textPrimary }]}>
-                  {editField === 'title' ? 'Editar nome da música' : 'Editar nome do artista'}
+                  {editField === 'title' ? t('editSongTitle') : t('editArtistName')}
                 </Text>
                 <TextInput
                   value={editValue}
                   onChangeText={setEditValue}
                   autoFocus
-                  placeholder="Digite aqui..."
+                  placeholder={t('typeHerePlaceholder')}
                   placeholderTextColor={textSecondary}
                   style={[styles.dialogInput, { color: textPrimary, borderColor: btnBorder }]}
                 />
@@ -1479,13 +1480,13 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
                     onPress={() => setEditField(null)}
                     style={[styles.dialogBtn, { backgroundColor: btnBg }]}
                   >
-                    <Text style={{ color: textPrimary, fontWeight: '700' }}>Cancelar</Text>
+                    <Text style={{ color: textPrimary, fontWeight: '700' }}>{t('cancel')}</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
                     onPress={saveMetaEdit}
                     style={[styles.dialogBtn, { backgroundColor: accentColor }]}
                   >
-                    <Text style={{ color: '#ffffff', fontWeight: '700' }}>Salvar</Text>
+                    <Text style={{ color: '#ffffff', fontWeight: '700' }}>{t('save')}</Text>
                   </TouchableOpacity>
                 </View>
               </View>

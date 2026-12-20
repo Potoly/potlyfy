@@ -36,7 +36,7 @@ const MAX_RECENT = 40;
 
 let diagnosticsEnabled = false;
 let bootReadyMs: number | null = null;
-let lastScanSummary = 'Ainda não executado';
+let lastScanSummary = 'Not run yet';
 let nextEntryId = 1;
 const recentEntries: PerfLogEntry[] = [];
 
@@ -68,7 +68,7 @@ export function isDiagnosticsEnabled(): boolean {
 export function recordBootReady(): number {
   if (bootReadyMs !== null) return bootReadyMs;
   bootReadyMs = Math.max(1, Date.now() - APP_MODULE_START_TS);
-  pushInternal('boot', 'Abertura dos álbuns', bootReadyMs, 'cache local');
+  pushInternal('boot', 'Library startup', bootReadyMs, 'local cache');
   return bootReadyMs;
 }
 
@@ -78,8 +78,8 @@ export function recordScanSummary(
   cacheHits: number,
   newlyParsed: number
 ): void {
-  lastScanSummary = `${Math.round(ms)} ms • ${cacheHits}/${totalFiles} do índice (${newlyParsed} relido${newlyParsed === 1 ? '' : 's'})`;
-  pushInternal('scan', 'Scan incremental', Math.round(ms), `${newlyParsed} novo(s) / ${cacheHits} cache`);
+  lastScanSummary = `${Math.round(ms)} ms • ${cacheHits}/${totalFiles} cached (${newlyParsed} rescanned)`;
+  pushInternal('scan', 'Incremental scan', Math.round(ms), `${newlyParsed} new / ${cacheHits} cached`);
 }
 
 function pushInternal(category: PerfCategory, label: string, ms: number, detail?: string): void {

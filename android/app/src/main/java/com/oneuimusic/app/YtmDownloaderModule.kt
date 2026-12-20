@@ -2108,7 +2108,7 @@ class YtmDownloaderModule(private val reactContext: ReactApplicationContext) :
                 @Suppress("DEPRECATION")
                 pm.getPackageInfo(reactContext.packageName, 0)
             }
-            val versionName = pInfo.versionName ?: "1.8.0"
+            val versionName = pInfo.versionName ?: "1.9.0"
             val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 pInfo.longVersionCode.toInt()
             } else {

@@ -1,5 +1,6 @@
 import type { Album, Track } from '../types/music';
 import { normalizeArtistKey, splitTrackArtists } from './artistParser';
+import { tr } from '../i18n/translations';
 
 export interface DuplicateTrackEntry {
   track: Track;
@@ -81,7 +82,7 @@ function parseFolderAndExt(audioUri: string): { folderName: string; extension: s
   const decoded = decodePath(audioUri);
   const parts = decoded.split('/').filter(Boolean);
   const file = parts[parts.length - 1] || '';
-  const folderName = parts.length >= 2 ? parts[parts.length - 2] : 'Biblioteca';
+  const folderName = parts.length >= 2 ? parts[parts.length - 2] : tr('library');
   const dot = file.lastIndexOf('.');
   const extension = dot > 0 ? file.slice(dot + 1).toUpperCase() : 'AUDIO';
   return { folderName, extension };
@@ -168,7 +169,7 @@ export function findDuplicateTrackGroups(
     if (!id) continue;
     const first = byYtId.get(id);
     if (first !== undefined) {
-      union(first, i, 'Mesmo link do YouTube Music');
+      union(first, i, tr('dupReasonYtLink'));
     } else {
       byYtId.set(id, i);
     }
@@ -202,16 +203,16 @@ export function findDuplicateTrackGroups(
           Boolean(ti.coverHash && tj.coverHash && hexHamming(ti.coverHash, tj.coverHash) <= 12);
 
         if (sameArtist && durationsCompatible(ti.durationSec, tj.durationSec, 8)) {
-          union(i, j, 'Mesmo título e artista');
+          union(i, j, tr('dupReasonTitleArtist'));
         } else if (sameCover && durationsCompatible(ti.durationSec, tj.durationSec, 6)) {
-          union(i, j, 'Mesmo título e capa');
+          union(i, j, tr('dupReasonTitleCover'));
         } else if (
           normTitles[i].length >= 5 &&
           ti.durationSec > 10 &&
           tj.durationSec > 10 &&
           Math.abs(ti.durationSec - tj.durationSec) <= 2.5
         ) {
-          union(i, j, 'Mesmo título e duração idêntica');
+          union(i, j, tr('dupReasonTitleDur'));
         }
       }
     }
@@ -253,7 +254,7 @@ export function findDuplicateTrackGroups(
 
     out.push({
       id: `dup_${seq++}_${entries[0].track.id}`,
-      reason: reasons.get(root) || 'Arquivo duplicado',
+      reason: reasons.get(root) || tr('dupReasonGeneric'),
       entries,
       recommendedKeepUri: entries[0].track.audioUri,
     });

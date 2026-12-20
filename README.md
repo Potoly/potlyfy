@@ -22,8 +22,8 @@ Choose the APK matching your device's CPU architecture on the [Releases](https:/
 
 | Architecture | File | Recommended For |
 | :--- | :--- | :--- |
-| **`arm64-v8a` (64-bit)** | `Potlyfy-v1.8.0-arm64.apk` | Most modern Android phones (Galaxy S23/S24/S24 Ultra, recent A-series, etc.) |
-| **`armeabi-v7a` (32-bit)** | `Potlyfy-v1.8.0-32bit.apk` | Older 32-bit Android devices (e.g. Galaxy J7) |
+| **`arm64-v8a` (64-bit)** | `Potlyfy-v1.9.0-arm64.apk` | Most modern Android phones (Galaxy S23/S24/S24 Ultra, recent A-series, etc.) |
+| **`armeabi-v7a` (32-bit)** | `Potlyfy-v1.9.0-32bit.apk` | Older 32-bit Android devices (e.g. Galaxy J7) |
 
 Once installed, Potlyfy can check for new releases automatically and update in-app via **Settings → Check for updates on GitHub** (ABI detection matches your architecture automatically).
 
@@ -35,6 +35,7 @@ Once installed, Potlyfy can check for new releases automatically and update in-a
 - **Native YouTube Music streaming**: Direct HTTP/2 InnerTube client (`YtmInnerTubeClient.kt`) and stream worker (`YtmStreamWorker.kt`).
 - **Offline library & integrated downloads**: Background download service (`PotlyfyDownloadService.kt`) supporting YouTube Music and Spotify track resolution (`SpotifyResolver.kt`).
 - **Library management**: Album and artist views, cover picker with deduplication, duplicate track detection, pill fast-scroller, and persistent local storage via AsyncStorage.
+- **Multi-language & Dark Frosted UI**: Defaults to English with instant in-app switching to Português (Brasil) under **Settings → Language**, designed around a Dark Frosted ambient lighting aesthetic.
 - **In-app GitHub updater**: Automatically selects the correct APK (`arm64` or `32bit`) from `Potoly/potlyfy` Releases.
 
 ## Screenshots

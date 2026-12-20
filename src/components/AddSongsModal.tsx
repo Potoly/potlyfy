@@ -13,6 +13,7 @@ import { Check, Download, Link2, Music, Search, X } from 'lucide-react-native';
 import type { Album, DownloadProgressEvent, Track } from '../types/music';
 import { formatTime } from './LiquidWaveBar';
 import { DraggableBottomSheet } from './DraggableBottomSheet';
+import { useI18n } from '../i18n/translations';
 
 const LIB_ROW_H = 60;
 
@@ -22,11 +23,12 @@ interface LibraryTrackRowProps {
   accentColor: string;
   textPrimary: string;
   textSecondary: string;
+  addLabel: string;
   onAdd: (track: Track) => void;
 }
 
 const LibraryTrackRow: React.FC<LibraryTrackRowProps> = React.memo(
-  ({ item, alreadyIn, accentColor, textPrimary, textSecondary, onAdd }) => (
+  ({ item, alreadyIn, accentColor, textPrimary, textSecondary, addLabel, onAdd }) => (
     <TouchableOpacity
       disabled={alreadyIn}
       onPress={() => onAdd(item)}
@@ -51,7 +53,7 @@ const LibraryTrackRow: React.FC<LibraryTrackRowProps> = React.memo(
       {alreadyIn ? (
         <Check size={18} color={accentColor} />
       ) : (
-        <Text style={[styles.addChip, { color: accentColor }]}>Adicionar</Text>
+        <Text style={[styles.addChip, { color: accentColor }]}>{addLabel}</Text>
       )}
     </TouchableOpacity>
   )
@@ -87,17 +89,19 @@ export const AddSongsModal: React.FC<AddSongsModalProps> = React.memo(
     onDownloadLinkIntoAlbum,
     onAddExistingTrackToAlbum,
   }) => {
+    const { t } = useI18n();
     const [tab, setTab] = useState<'link' | 'library'>('link');
     const [urlInput, setUrlInput] = useState('');
     const [search, setSearch] = useState('');
     const [statusMsg, setStatusMsg] = useState('');
+    const [statusIsError, setStatusIsError] = useState(false);
 
     const [ar, ag, ab] = accentRgb;
     const accentColor = `rgb(${ar},${ag},${ab})`;
-    const cardBg = lightTheme ? '#ffffff' : 'rgba(255,255,255,0.06)';
-    const textPrimary = lightTheme ? '#141318' : '#f5f6f8';
-    const textSecondary = lightTheme ? '#6e6c78' : 'rgba(245,246,248,0.62)';
-    const borderCol = lightTheme ? 'rgba(0,0,0,0.08)' : 'rgba(255,255,255,0.10)';
+    const cardBg = 'rgba(255,255,255,0.06)';
+    const textPrimary = '#f5f6f8';
+    const textSecondary = 'rgba(245,246,248,0.62)';
+    const borderCol = 'rgba(255,255,255,0.10)';
 
     const existingIds = useMemo(
       () => new Set((targetAlbum?.tracks || []).map((t) => t.audioUri)),
@@ -130,10 +134,11 @@ export const AddSongsModal: React.FC<AddSongsModalProps> = React.memo(
           accentColor={accentColor}
           textPrimary={textPrimary}
           textSecondary={textSecondary}
+          addLabel={t('addChip')}
           onAdd={handleAddTrack}
         />
       ),
-      [existingIds, accentColor, textPrimary, textSecondary, handleAddTrack]
+      [existingIds, accentColor, textPrimary, textSecondary, t, handleAddTrack]
     );
 
     const getLibItemLayout = useCallback(
@@ -151,15 +156,18 @@ export const AddSongsModal: React.FC<AddSongsModalProps> = React.memo(
       const clean = urlInput.trim();
       if (!clean || isDownloading) return;
       setStatusMsg('');
+      setStatusIsError(false);
       const isPlaylistLink =
         (clean.includes('/playlist?list=') && !clean.includes('watch?v=')) ||
         /open\.spotify\.com\/(?:intl-[a-z0-9-]+\/)?(playlist|album)\//i.test(clean);
       try {
         await onDownloadLinkIntoAlbum(clean, targetAlbum.id, !isPlaylistLink);
         setUrlInput('');
-        setStatusMsg('Música adicionada à playlist com sucesso (sem play automático).');
+        setStatusIsError(false);
+        setStatusMsg(t('addSongSuccess'));
       } catch (e: any) {
-        setStatusMsg(`Erro ao baixar: ${e?.message || String(e)}`);
+        setStatusIsError(true);
+        setStatusMsg(t('downloadErrorPrefix', { msg: e?.message || String(e) }));
       }
     };
 
@@ -167,15 +175,15 @@ export const AddSongsModal: React.FC<AddSongsModalProps> = React.memo(
       <DraggableBottomSheet
         visible={visible}
         onClose={onClose}
-        lightTheme={lightTheme}
+        lightTheme={false}
         maxHeightRatio={0.86}
         defaultOpenFraction={0.80}
         header={
           <View style={styles.header}>
             <View style={{ flex: 1 }}>
-              <Text style={[styles.title, { color: textPrimary }]}>Adicionar música</Text>
+              <Text style={[styles.title, { color: textPrimary }]}>{t('addSongTitle')}</Text>
               <Text numberOfLines={1} style={[styles.subtitle, { color: textSecondary }]}>
-                Playlist: {targetAlbum.title}
+                {t('playlistPrefix', { title: targetAlbum.title })}
               </Text>
             </View>
             <TouchableOpacity
@@ -187,7 +195,7 @@ export const AddSongsModal: React.FC<AddSongsModalProps> = React.memo(
           </View>
         }
       >
-        {/* Tabs: Colar link | Da biblioteca */}
+        {/* Tabs: Paste link | From library */}
         <View style={[styles.tabBar, { backgroundColor: cardBg, borderColor: borderCol }]}>
           <TouchableOpacity
             onPress={() => setTab('link')}
@@ -195,7 +203,7 @@ export const AddSongsModal: React.FC<AddSongsModalProps> = React.memo(
           >
             <Link2 size={15} color={tab === 'link' ? '#ffffff' : textSecondary} />
             <Text style={[styles.tabText, { color: tab === 'link' ? '#ffffff' : textSecondary }]}>
-              Colar link
+              {t('pasteLinkTab')}
             </Text>
           </TouchableOpacity>
 
@@ -207,7 +215,7 @@ export const AddSongsModal: React.FC<AddSongsModalProps> = React.memo(
             <Text
               style={[styles.tabText, { color: tab === 'library' ? '#ffffff' : textSecondary }]}
             >
-              Da biblioteca
+              {t('fromLibraryTab')}
             </Text>
           </TouchableOpacity>
         </View>
@@ -215,13 +223,13 @@ export const AddSongsModal: React.FC<AddSongsModalProps> = React.memo(
         {tab === 'link' ? (
           <View style={styles.linkPane}>
             <Text style={[styles.helpText, { color: textSecondary }]}>
-              Cole o link de uma música, álbum ou playlist do YouTube Music ou Spotify. O app baixa em segundo plano com capa 1:1 e adiciona nesta playlist.
+              {t('addSongHelpText')}
             </Text>
 
             <TextInput
               value={urlInput}
               onChangeText={setUrlInput}
-              placeholder="Cole o link do YouTube Music ou Spotify..."
+              placeholder={t('dlUrlPlaceholder')}
               placeholderTextColor={textSecondary}
               autoCapitalize="none"
               autoCorrect={false}
@@ -244,7 +252,7 @@ export const AddSongsModal: React.FC<AddSongsModalProps> = React.memo(
             >
               <Download size={18} color="#ffffff" />
               <Text style={styles.downloadBtnText}>
-                {isDownloading ? 'Adicionar à fila de download' : 'Baixar e adicionar na playlist'}
+                {isDownloading ? t('addToDownloadQueue') : t('downloadAndAddToPlaylist')}
               </Text>
             </TouchableOpacity>
 
@@ -256,10 +264,10 @@ export const AddSongsModal: React.FC<AddSongsModalProps> = React.memo(
                   </Text>
                   <Text style={[styles.progressStatus, { color: textSecondary }]}>
                     {downloadProgress.status === 'paused'
-                      ? 'Pausado'
+                      ? t('statusPaused')
                       : downloadProgress.status === 'processing'
-                        ? 'Finalizando áudio + capa...'
-                        : 'Baixando...'}
+                        ? t('statusProcessing')
+                        : t('statusDownloading')}
                   </Text>
                 </View>
                 <View style={styles.progressTrack}>
@@ -291,7 +299,7 @@ export const AddSongsModal: React.FC<AddSongsModalProps> = React.memo(
                         }}
                       >
                         <Text style={{ color: textPrimary, fontSize: 12, fontWeight: '800' }}>
-                          {downloadProgress.status === 'paused' ? 'Retomar' : 'Pausar'}
+                          {downloadProgress.status === 'paused' ? t('dlQueueResume') : t('dlQueuePause')}
                         </Text>
                       </TouchableOpacity>
                     )}
@@ -306,7 +314,7 @@ export const AddSongsModal: React.FC<AddSongsModalProps> = React.memo(
                         }}
                       >
                         <Text style={{ color: '#ff6b6b', fontSize: 12, fontWeight: '800' }}>
-                          Cancelar
+                          {t('cancel')}
                         </Text>
                       </TouchableOpacity>
                     )}
@@ -319,7 +327,7 @@ export const AddSongsModal: React.FC<AddSongsModalProps> = React.memo(
               <Text
                 style={[
                   styles.statusMsg,
-                  { color: statusMsg.startsWith('Erro') ? '#ff6b6b' : accentColor },
+                  { color: statusIsError ? '#ff6b6b' : accentColor },
                 ]}
               >
                 {statusMsg}
@@ -333,7 +341,7 @@ export const AddSongsModal: React.FC<AddSongsModalProps> = React.memo(
               <TextInput
                 value={search}
                 onChangeText={setSearch}
-                placeholder="Buscar música na biblioteca..."
+                placeholder={t('searchInLibraryPlaceholder')}
                 placeholderTextColor={textSecondary}
                 style={[styles.searchInput, { color: textPrimary }]}
               />

@@ -382,12 +382,12 @@ export interface AppVersionInfo {
 
 export async function getAppVersionInfo(): Promise<AppVersionInfo> {
   if (!NativeMod || !NativeMod.getAppVersionInfo) {
-    return { versionName: '1.8.0', versionCode: 27, primaryAbi: 'arm64-v8a', is64Bit: true };
+    return { versionName: '1.9.0', versionCode: 28, primaryAbi: 'arm64-v8a', is64Bit: true };
   }
   try {
     return await NativeMod.getAppVersionInfo();
   } catch {
-    return { versionName: '1.8.0', versionCode: 27, primaryAbi: 'arm64-v8a', is64Bit: true };
+    return { versionName: '1.9.0', versionCode: 28, primaryAbi: 'arm64-v8a', is64Bit: true };
   }
 }
 

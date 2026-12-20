@@ -92,9 +92,13 @@ export async function loadPersistedState(): Promise<{
       AsyncStorage.getItem(KEY_LIBRARY_TRACKS),
     ]);
     const albums: Album[] = rawAlbums ? JSON.parse(rawAlbums) : [];
-    const settings: AppSettings = rawSettings
-      ? { ...DEFAULT_SETTINGS, ...JSON.parse(rawSettings) }
-      : DEFAULT_SETTINGS;
+    const parsedSettings = rawSettings ? JSON.parse(rawSettings) : {};
+    const settings: AppSettings = {
+      ...DEFAULT_SETTINGS,
+      ...parsedSettings,
+      lightTheme: false, // Light theme removed — always Dark Frosted Mode
+      language: parsedSettings?.language === 'pt' ? 'pt' : 'en',
+    };
     let libraryTracks: Track[] = rawLib ? JSON.parse(rawLib) : [];
     // Seed libraryTracks seamlessly on first upgrade from existing albums so nothing is ever lost
     if (!Array.isArray(libraryTracks) || libraryTracks.length === 0) {
