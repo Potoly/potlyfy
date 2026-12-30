@@ -422,9 +422,17 @@ class OneUiWaveBarView(context: Context) : View(context) {
         canvas.drawCircle(playX, baseY, currentThumbRadius, thumbFillPaint)
         canvas.drawCircle(playX, baseY, currentThumbRadius, thumbStrokePaint)
 
-        // Keep running at native 60/120Hz display refresh rate only while active or settling
+        // Keep running at native 60/120Hz display refresh rate only while visible & active or settling
         val stillSettling = progSettling || colorTransitioning || abs(targetAmp - currentAmp) > 0.005f || abs(targetThumb - currentThumbRadius) > 0.1f
-        if (isPlaying || isScrubbing || stillSettling) {
+        if (isAttachedToWindow && isShown && (isPlaying || isScrubbing || stillSettling)) {
+            postInvalidateOnAnimation()
+        }
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (visibility == VISIBLE && isAttachedToWindow && (isPlaying || isScrubbing)) {
+            lastFrameMs = SystemClock.uptimeMillis()
             postInvalidateOnAnimation()
         }
     }

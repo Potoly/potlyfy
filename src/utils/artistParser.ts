@@ -15,7 +15,7 @@ export interface ArtistGroup {
  * Curated artists whose official names contain commas or "&" that must NEVER be split.
  * Flexible whitespace around commas handles tags like "Ryu , the Runner" -> "Ryu, the Runner".
  */
-const PROTECTED_ARTIST_PATTERNS: Array<{ regex: RegExp; canonical: string }> = [
+const PROTECTED_ARTIST_PATTERNS: { regex: RegExp; canonical: string }[] = [
   { regex: /\bRyu\s*,\s*the\s+Runner\b/gi, canonical: 'Ryu, the Runner' },
   { regex: /\bTyler\s*,\s*The\s+Creator\b/gi, canonical: 'Tyler, The Creator' },
   { regex: /\bEarth\s*,\s*Wind\s*(?:&|and)\s*Fire\b/gi, canonical: 'Earth, Wind & Fire' },
@@ -31,6 +31,41 @@ const PROTECTED_ARTIST_PATTERNS: Array<{ regex: RegExp; canonical: string }> = [
   { regex: /\bSimon\s*(?:&|and)\s*Garfunkel\b/gi, canonical: 'Simon & Garfunkel' },
   { regex: /\bHall\s*(?:&|and)\s*Oates\b/gi, canonical: 'Hall & Oates' },
   { regex: /\bTasha\s*(?:&|e)\s*Tracie\b/gi, canonical: 'Tasha & Tracie' },
+  { regex: /\bJorge\s*(?:&|e|and)\s*Mateus\b/gi, canonical: 'Jorge & Mateus' },
+  { regex: /\bHenrique\s*(?:&|e|and)\s*Juliano\b/gi, canonical: 'Henrique & Juliano' },
+  { regex: /\bZ[eé]\s+Neto\s*(?:&|e|and)\s*Cristiano\b/gi, canonical: 'Zé Neto & Cristiano' },
+  { regex: /\bMatheus\s*(?:&|e|and)\s*Kauan\b/gi, canonical: 'Matheus & Kauan' },
+  { regex: /\bMaiara\s*(?:&|e|and)\s*Maraisa\b/gi, canonical: 'Maiara & Maraisa' },
+  { regex: /\bMarcos\s*(?:&|e|and)\s*Belutti\b/gi, canonical: 'Marcos & Belutti' },
+  { regex: /\bSimone\s*(?:&|e|and)\s*Simaria\b/gi, canonical: 'Simone & Simaria' },
+  { regex: /\bVictor\s*(?:&|e|and)\s*Leo\b/gi, canonical: 'Victor & Leo' },
+  { regex: /\bHugo\s*(?:&|e|and)\s*Guilherme\b/gi, canonical: 'Hugo & Guilherme' },
+  { regex: /\bIsrael\s*(?:&|e|and)\s*Rodolffo\b/gi, canonical: 'Israel & Rodolffo' },
+  { regex: /\bClayton\s*(?:&|e|and)\s*Rom[aá]rio\b/gi, canonical: 'Clayton & Romário' },
+  { regex: /\bBruno\s*(?:&|e|and)\s*Marrone\b/gi, canonical: 'Bruno & Marrone' },
+  { regex: /\bRionegro\s*(?:&|e|and)\s*Solim[oõ]es\b/gi, canonical: 'Rionegro & Solimões' },
+  { regex: /\bC[eé]sar\s+Menotti\s*(?:&|e|and)\s*Fabiano\b/gi, canonical: 'César Menotti & Fabiano' },
+  { regex: /\bChit[aã]ozinho\s*(?:&|e|and)\s*Xoror[oó]\b/gi, canonical: 'Chitãozinho & Xororó' },
+  { regex: /\bZez[eé]\s+Di\s+Camargo\s*(?:&|e|and)\s*Luciano\b/gi, canonical: 'Zezé Di Camargo & Luciano' },
+  { regex: /\bSandy\s*(?:&|e|and)\s*Junior\b/gi, canonical: 'Sandy & Junior' },
+  { regex: /\bClaudinho\s*(?:&|e|and)\s*Buchecha\b/gi, canonical: 'Claudinho & Buchecha' },
+  { regex: /\bFernando\s*(?:&|e|and)\s*Sorocaba\b/gi, canonical: 'Fernando & Sorocaba' },
+  { regex: /\bJo[aã]o\s+Bosco\s*(?:&|e|and)\s*Vin[ií]cius\b/gi, canonical: 'João Bosco & Vinícius' },
+  { regex: /\bGuilherme\s*(?:&|e|and)\s*Benuto\b/gi, canonical: 'Guilherme & Benuto' },
+  { regex: /\bDiego\s*(?:&|e|and)\s*Victor\s+Hugo\b/gi, canonical: 'Diego & Victor Hugo' },
+  { regex: /\b[IÍ]caro\s*(?:&|e|and)\s*Gilmar\b/gi, canonical: 'Ícaro & Gilmar' },
+  { regex: /\bJo[aã]o\s+Neto\s*(?:&|e|and)\s*Frederico\b/gi, canonical: 'João Neto & Frederico' },
+  { regex: /\bEdson\s*(?:&|e|and)\s*Hudson\b/gi, canonical: 'Edson & Hudson' },
+  { regex: /\bGino\s*(?:&|e|and)\s*Geno\b/gi, canonical: 'Gino & Geno' },
+  { regex: /\bMilion[aá]rio\s*(?:&|e|and)\s*Jos[eé]\s+Rico\b/gi, canonical: 'Milionário & José Rico' },
+  { regex: /\bTeodoro\s*(?:&|e|and)\s*Sampaio\b/gi, canonical: 'Teodoro & Sampaio' },
+  { regex: /\bTonico\s*(?:&|e|and)\s*Tinoco\b/gi, canonical: 'Tonico & Tinoco' },
+  { regex: /\bPared[aã]o\s*(?:&|e)\s*Cia\b/gi, canonical: 'Paredão & Cia' },
+  { regex: /\bMumford\s*(?:&|and)\s*Sons\b/gi, canonical: 'Mumford & Sons' },
+  { regex: /\bBrooks\s*(?:&|and)\s*Dunn\b/gi, canonical: 'Brooks & Dunn' },
+  { regex: /\bFlorence\s*\+\s*The\s+Machine\b/gi, canonical: 'Florence + The Machine' },
+  { regex: /\bAbove\s*(?:&|and)\s*Beyond\b/gi, canonical: 'Above & Beyond' },
+  { regex: /\bTyler\s*,\s*the\s+Creator\b/gi, canonical: 'Tyler, The Creator' },
 ];
 
 /**
@@ -157,7 +192,7 @@ function escapeRegex(s: string): string {
 }
 
 function buildLibraryHints(tracks: Track[]): {
-  dynamicProtected: Array<{ regex: RegExp; canonical: string }>;
+  dynamicProtected: { regex: RegExp; canonical: string }[];
   soloArtistKeys: Set<string>;
 } {
   const soloArtistKeys = new Set<string>();
@@ -167,7 +202,7 @@ function buildLibraryHints(tracks: Track[]): {
     const cleaned = cleanRawArtistField(t.artist || '');
     if (!cleaned || cleaned.toLowerCase() === 'artista desconhecido') continue;
 
-    if (!/[,;/&]|(?:\bfeat\.?|\bft\.?|\bfeaturing|\bpart\.?)/i.test(cleaned)) {
+    if (!/[,;/&]|(?:\bfeat\.?|\bft\.?|\bfeaturing|\bpart\.?|\s+(?:e|and|com|×)\s+)/i.test(cleaned)) {
       soloArtistKeys.add(normalizeArtistKey(cleaned));
       continue;
     }
@@ -185,7 +220,7 @@ function buildLibraryHints(tracks: Track[]): {
     }
   }
 
-  const dynamicProtected: Array<{ regex: RegExp; canonical: string }> = [];
+  const dynamicProtected: { regex: RegExp; canonical: string }[] = [];
   for (const [, canonical] of commaCandidates) {
     const parts = canonical.split(',').map((p) => p.trim());
     if (parts.length === 2) {
@@ -199,8 +234,8 @@ function buildLibraryHints(tracks: Track[]): {
 
 export function splitTrackArtists(
   rawArtist: string,
-  dynamicProtected: Array<{ regex: RegExp; canonical: string }> = [],
-  soloArtistKeys: Set<string> = new Set()
+  dynamicProtected: { regex: RegExp; canonical: string }[] = [],
+  _soloArtistKeys: Set<string> = new Set()
 ): string[] {
   let text = cleanRawArtistField(rawArtist || '');
   if (!text || text.toLowerCase() === 'artista desconhecido') {
@@ -228,7 +263,7 @@ export function splitTrackArtists(
   );
 
   const primaryParts = text
-    .split(/\s*(?:,|;|\s\/\s|\s+×\s+|\bfeat\.?\s+|\bft\.?\s+|\bfeaturing\s+|\bpart\.?\s+|\bcom\s+)\s*/i)
+    .split(/\s*(?:,|;|\s\/\s|\s+×\s+|\bfeat\.?\s+|\bft\.?\s+|\bfeaturing\s+|\bpart\.?\s+|\s+com\s+|\s+and\s+|\s+e\s+)\s*/i)
     .map((p) => p.replace(/^[\s()[\]-]+|[\s()[\]-]+$/g, '').trim())
     .filter(Boolean);
 
@@ -236,11 +271,7 @@ export function splitTrackArtists(
   for (const part of primaryParts) {
     if (part.includes('&') && !part.includes('__POTLY_ART_')) {
       const ampSplit = part.split(/\s*&\s*/).map((s) => s.trim()).filter(Boolean);
-      if (
-        ampSplit.length === 2 &&
-        soloArtistKeys.has(normalizeArtistKey(ampSplit[0])) &&
-        soloArtistKeys.has(normalizeArtistKey(ampSplit[1]))
-      ) {
+      if (ampSplit.length >= 2 && ampSplit.every((s) => s.length >= 2)) {
         finalParts.push(...ampSplit);
         continue;
       }
@@ -261,6 +292,57 @@ export function splitTrackArtists(
   }
 
   return result.length > 0 ? result : ['Artista desconhecido'];
+}
+
+/**
+ * Extracts featured artists embedded in song titles, e.g.:
+ *  - "Song (feat. Marina Sena)" / "Song [ft. BK, Luccas Carlos]"
+ *  - "Song (part. Marina Sena)" / "Song feat. BK"
+ *  - "Se eu não lembrar (Marina Sena, Bk)" (only when comma-separated names with no video/audio noise)
+ */
+export function extractFeaturedArtistsFromTitle(
+  rawTitle: string,
+  dynamicProtected: { regex: RegExp; canonical: string }[] = [],
+  soloArtistKeys: Set<string> = new Set()
+): string[] {
+  if (!rawTitle) return [];
+  const extracted: string[] = [];
+  const noiseRe = /\b(official|oficial|video|visualizer|audio|lyric|lyrics|clipe|ao vivo|live|remix|prod\.?|mixtape|album|deluxe|explicit|clean|hd|4k|hq|bonus|versao|version|acoustic|acustico|speed|slowed|reverb|extended|radio edit|edit|remaster|instrumental|session|sessions|parte|pt\.?)\b/i;
+
+  const pushSplit = (raw: string) => {
+    const cleaned = raw.trim();
+    if (!cleaned || cleaned.length < 2 || noiseRe.test(cleaned)) return;
+    const parts = splitTrackArtists(cleaned, dynamicProtected, soloArtistKeys);
+    for (const p of parts) {
+      if (p && p.toLowerCase() !== 'artista desconhecido' && p.length >= 2 && p.length <= 42) {
+        extracted.push(p);
+      }
+    }
+  };
+
+  // Explicit feat./ft./featuring/part./with inside (...) or [...]
+  const bracketFeatRe = /[\(\[]\s*(?:feat\.?|ft\.?|featuring|part\.?|c\/|with)\s+([^\)\]]{2,80})[\)\]]/gi;
+  let m: RegExpExecArray | null;
+  while ((m = bracketFeatRe.exec(rawTitle)) !== null) {
+    pushSplit(m[1]);
+  }
+
+  // Trailing unbracketed feat./ft./featuring/part.
+  const tailMatch = rawTitle.match(/\s+(?:feat\.?|ft\.?|featuring|part\.?)\s+([^\(\[\-–—]{2,80})/i);
+  if (tailMatch?.[1]) {
+    pushSplit(tailMatch[1]);
+  }
+
+  // Deduplicate by normalized key
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const name of extracted) {
+    const k = normalizeArtistKey(name);
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    out.push(name);
+  }
+  return out;
 }
 
 export function getPrimaryArtistKey(
@@ -388,11 +470,11 @@ export function groupArtistDiscography(
 
   // Track which indices have been placed into an official release cluster
   const assignedToOfficial = new Int32Array(n).fill(-1);
-  const officialBuckets: Array<{
+  const officialBuckets: {
     release: OfficialArtistReleaseInput;
     trackIndices: number[];
     coverHashes: string[];
-  }> = [];
+  }[] = [];
 
   if (officialReleases.length > 0) {
     // Prioritize official Albums over Singles/EPs so album tracks are never stolen by pre-release singles
@@ -758,7 +840,19 @@ export function buildArtistsDirectory(
   >();
 
   for (const track of uniqueTracks) {
-    const names = splitTrackArtists(track.artist, dynamicProtected, soloArtistKeys);
+    const baseNames = splitTrackArtists(track.artist, dynamicProtected, soloArtistKeys);
+    const featNames = extractFeaturedArtistsFromTitle(track.title, dynamicProtected, soloArtistKeys);
+    const seenTrackKeys = new Set<string>();
+    const names: string[] = [];
+    for (const candidate of [...baseNames, ...featNames]) {
+      const k = normalizeArtistKey(candidate);
+      if (!k || seenTrackKeys.has(k)) continue;
+      if (candidate.toLowerCase() === 'artista desconhecido' && baseNames.length + featNames.length > 1) {
+        continue;
+      }
+      seenTrackKeys.add(k);
+      names.push(candidate);
+    }
     const isSolo = names.length === 1;
     names.forEach((rawName, idx) => {
       const baseKey = normalizeArtistKey(rawName);

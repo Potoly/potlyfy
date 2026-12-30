@@ -84,7 +84,6 @@ export const CoverPickerModal: React.FC<CoverPickerModalProps> = React.memo(
     allTracks,
     priorityTracks,
     accentRgb,
-    lightTheme,
     allowCollage = false,
     collageFileKey = 'playlist_collage',
     onClose,
@@ -548,3 +547,6 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
 });
+
+CoverGridCell.displayName = 'CoverGridCell';
+CoverPickerModal.displayName = 'CoverPickerModal';

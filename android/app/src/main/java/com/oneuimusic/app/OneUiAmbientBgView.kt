@@ -250,7 +250,15 @@ class OneUiAmbientBgView(context: Context) : View(context) {
             canvas.drawRect(0f, 0f, w, h, secondaryGlowPaint)
         }
 
-        if (transitioning) {
+        if (transitioning && isAttachedToWindow && isShown) {
+            postInvalidateOnAnimation()
+        }
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (visibility == VISIBLE && isAttachedToWindow && isTransitioning()) {
+            lastFrameMs = SystemClock.uptimeMillis()
             postInvalidateOnAnimation()
         }
     }

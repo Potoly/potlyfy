@@ -12,7 +12,7 @@ import {
   View,
 } from 'react-native';
 import {
-  ArrowLeft,
+  ArrowLeft, Download, Cloud, CircleCheck,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -28,7 +28,6 @@ import {
   Shuffle,
   Trash2,
   User,
-  X,
 } from 'lucide-react-native';
 import type { Album, Track } from '../types/music';
 import {
@@ -107,6 +106,7 @@ const ArtistTrackRow: React.FC<ArtistTrackRowProps> = React.memo(
           {item.durationSec > 0 ? ` • ${formatTime(item.durationSec)}` : ''}
         </Text>
       </View>
+      {item.isOnline ? <Cloud size={15} color={textSecondary}/> : <CircleCheck size={14} color="#68dba6"/>}
 
       <TouchableOpacity
         delayPressIn={0}
@@ -138,6 +138,7 @@ interface ArtistDetailViewProps {
   onToggleArtistPlayPause: (orderedTracks: Track[]) => void;
   onShuffleArtist: (orderedTracks: Track[]) => void;
   onPlayTrack: (trackIndex: number, orderedTracks: Track[]) => void;
+  onDownload: (track:Track)=>void;
   onPlayNext: (track: Track) => void;
   onAddTrackToAlbum: (track: Track, targetAlbumId: string) => void;
   onShareTrack: (track: Track) => void;
@@ -157,14 +158,13 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = React.memo(
     isThisArtistActive,
     isPlaying,
     accentRgb,
-    lightTheme,
     onBack,
     onOpenArtistMenu,
     onChangeArtistPhoto,
     onToggleArtistPlayPause,
     onShuffleArtist,
     onPlayTrack,
-    onPlayNext,
+    onPlayNext, onDownload,
     onAddTrackToAlbum,
     onShareTrack,
     onChangeTrackCover,
@@ -174,7 +174,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = React.memo(
     onSearchArtistOnline,
     onOpenReleaseAsAlbum,
   }) => {
-    const { t, lang } = useI18n();
+    const { t } = useI18n();
     const [menuTrack, setMenuTrack] = useState<Track | null>(null);
     const [menuSubView, setMenuSubView] = useState<'actions' | 'playlists'>('actions');
     const [officialReleases, setOfficialReleases] = useState<OfficialArtistRelease[]>(
@@ -275,7 +275,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = React.memo(
 
     const discography = useMemo(
       () => groupArtistDiscography(orderedTracks, officialReleases),
-      [orderedTracks, officialReleases, lang]
+      [orderedTracks, officialReleases]
     );
 
     const handlePressRelease = useCallback(
@@ -404,6 +404,16 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = React.memo(
 
                 <View style={styles.actionRow}>
                   <TouchableOpacity
+                    activeOpacity={0.82}
+                    delayPressIn={0}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    onPress={() => onShuffleArtist(orderedTracks)}
+                    style={[styles.actionCircle, { backgroundColor: cardBg, borderColor: borderCol }]}
+                  >
+                    <Shuffle size={19} color={textPrimary} />
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
                     activeOpacity={0.85}
                     delayPressIn={0}
                     onPress={() => onToggleArtistPlayPause(orderedTracks)}
@@ -419,16 +429,6 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = React.memo(
                         style={{ transform: [{ translateX: 1.5 }] }}
                       />
                     )}
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    activeOpacity={0.82}
-                    delayPressIn={0}
-                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                    onPress={() => onShuffleArtist(orderedTracks)}
-                    style={[styles.actionCircle, { backgroundColor: cardBg, borderColor: borderCol }]}
-                  >
-                    <Shuffle size={19} color={textPrimary} />
                   </TouchableOpacity>
 
                   {onSearchArtistOnline && (
@@ -579,7 +579,10 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = React.memo(
           {menuTrack &&
             (menuSubView === 'actions' ? (
               <View style={styles.menuSheetInner}>
-                {onToggleLikeTrack && (
+                {menuTrack.isOnline && <TouchableOpacity style={styles.menuItem} onPress={()=>{onDownload(menuTrack);setMenuTrack(null);}}>
+                  <Download size={18} color={textPrimary}/><Text style={[styles.menuItemText,{color:textPrimary}]}>{t('offlineBtn')}</Text>
+                </TouchableOpacity>}
+                {!menuTrack.isOnline && onToggleLikeTrack && (
                   <TouchableOpacity
                     style={styles.menuItem}
                     onPress={() => {
@@ -654,7 +657,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = React.memo(
                   </Text>
                 </TouchableOpacity>
 
-                {onDeleteTrackFile && (
+                {!menuTrack.isOnline && onDeleteTrackFile && (
                   <TouchableOpacity
                     style={styles.menuItem}
                     onPress={() => {
@@ -944,3 +947,6 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
 });
+
+ArtistTrackRow.displayName = 'ArtistTrackRow';
+ArtistDetailView.displayName = 'ArtistDetailView';

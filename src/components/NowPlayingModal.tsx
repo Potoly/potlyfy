@@ -1,3 +1,6 @@
+import { useLyrics, LyricsPane } from './LyricsPane';
+import { prefetchLyrics } from '../utils/lyrics';
+import * as Haptics from 'expo-haptics';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
@@ -16,12 +19,15 @@ import {
 import type { AudioPlaylist } from 'expo-audio';
 import { useSafeAreaInsets } from '../utils/safeArea';
 import {
+  Check,
   ChevronDown,
   ChevronLeft,
   Copy,
+  Download,
   Heart,
   Image as ImageIcon,
   Link2,
+  MicVocal,
   MinusCircle,
   Music,
   Pause,
@@ -243,6 +249,7 @@ const QueueRow: React.FC<QueueRowProps> = React.memo(
 );
 
 interface NowPlayingModalProps {
+  foreground: boolean;
   open: boolean;
   sheetY: Animated.Value;
   screenHeight: number;
@@ -281,10 +288,13 @@ interface NowPlayingModalProps {
   onShareFile?: (track: Track) => void;
   onShareLink?: (track: Track) => void;
   onCopyLink?: (track: Track) => void;
+  onDownloadTrack?: (track: Track) => void;
+  isTrackDownloaded?: boolean;
 }
 
 export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
   ({
+    foreground,
     open,
     sheetY,
     screenHeight,
@@ -321,11 +331,131 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
     onShareFile,
     onShareLink,
     onCopyLink,
+    onDownloadTrack,
+    isTrackDownloaded = false,
   }) => {
     const insets = useSafeAreaInsets();
     const { t, lang } = useI18n();
     const [popupMounted, setPopupMounted] = useState(false);
     const [popupOpen, setPopupOpen] = useState(false);
+    const lyricsState = useLyrics(track, open && foreground);
+    const hasLyrics = Boolean(lyricsState.data && lyricsState.data.lines.length > 0);
+    const [lyricsOpen, setLyricsOpen] = useState(false);
+    const [lyricsMounted, setLyricsMounted] = useState(false);
+    const lyricsAnim = useRef(new Animated.Value(0)).current;
+    const lyricsOpenRef = useRef(false);
+    lyricsOpenRef.current = lyricsOpen;
+
+    // Preload next & previous tracks' lyrics silently for 0ms transitions!
+    useEffect(() => {
+      if (!open || !foreground) return;
+      if (nextTrack) prefetchLyrics(nextTrack);
+      if (prevTrack) prefetchLyrics(prevTrack);
+    }, [open, foreground, nextTrack, prevTrack]);
+
+    const openLyrics = useCallback(() => {
+      setLyricsMounted(true);
+      setLyricsOpen(true);
+      Animated.timing(lyricsAnim, {
+        toValue: 1,
+        duration: 270,
+        easing: EASE_ONEUI,
+        useNativeDriver: true,
+      }).start();
+    }, [lyricsAnim]);
+
+    const closeLyrics = useCallback((instant = false) => {
+      setLyricsOpen(false);
+      if (instant) {
+        lyricsAnim.stopAnimation();
+        lyricsAnim.setValue(0);
+        setLyricsMounted(false);
+        return;
+      }
+      Animated.timing(lyricsAnim, {
+        toValue: 0,
+        duration: 210,
+        easing: Easing.in(Easing.cubic),
+        useNativeDriver: true,
+      }).start(({ finished }) => {
+        if (finished && !lyricsOpenRef.current) {
+          setLyricsMounted(false);
+        }
+      });
+    }, [lyricsAnim]);
+
+    useEffect(() => {
+      if (!open) closeLyrics(true);
+    }, [open, closeLyrics]);
+
+    // Double-tap anywhere on the music screen/cover -> instant Like with animated heart burst!
+    const lastTapTsRef = useRef(0);
+    const singleTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const heartBurstAnim = useRef(new Animated.Value(0)).current;
+    const [heartBurstLiked, setHeartBurstLiked] = useState(true);
+    const trackRef = useRef(track);
+    trackRef.current = track;
+    const isLikedRef = useRef(isLiked);
+    isLikedRef.current = isLiked;
+    const onToggleLikeRef = useRef(onToggleLike);
+    onToggleLikeRef.current = onToggleLike;
+
+    const triggerDoubleTapLike = useCallback(() => {
+      const tr = trackRef.current;
+      if (!tr || !onToggleLikeRef.current) return;
+      const nextLiked = !isLikedRef.current;
+      setHeartBurstLiked(nextLiked);
+      onToggleLikeRef.current(tr);
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+      heartBurstAnim.stopAnimation();
+      heartBurstAnim.setValue(0);
+      Animated.sequence([
+        Animated.spring(heartBurstAnim, {
+          toValue: 1,
+          stiffness: 340,
+          damping: 18,
+          mass: 0.7,
+          useNativeDriver: true,
+        }),
+        Animated.timing(heartBurstAnim, {
+          toValue: 0,
+          duration: 280,
+          delay: 140,
+          easing: Easing.in(Easing.cubic),
+          useNativeDriver: true,
+        }),
+      ]).start();
+    }, [heartBurstAnim]);
+
+    const handleArtworkTap = useCallback(
+      (allowSinglePickCover: boolean) => {
+        const now = Date.now();
+        if (now - lastTapTsRef.current < 270) {
+          lastTapTsRef.current = 0;
+          if (singleTapTimerRef.current) {
+            clearTimeout(singleTapTimerRef.current);
+            singleTapTimerRef.current = null;
+          }
+          triggerDoubleTapLike();
+          return;
+        }
+        lastTapTsRef.current = now;
+        if (allowSinglePickCover) {
+          if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+          singleTapTimerRef.current = setTimeout(() => {
+            singleTapTimerRef.current = null;
+            onPickCover();
+          }, 270);
+        }
+      },
+      [onPickCover, triggerDoubleTapLike]
+    );
+
+    useEffect(() => {
+      return () => {
+        if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+      };
+    }, []);
     const [queueOpen, setQueueOpen] = useState(false);
     const [editField, setEditField] = useState<'title' | 'artist' | null>(null);
     const [editValue, setEditValue] = useState('');
@@ -379,6 +509,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
     // Sync scrollX whenever queueIndex changes (instant on far jump, smooth glide on auto-advance, NO-OP if swipe/tap already glided there!)
     useEffect(() => {
       const targetX = -vIdx * SLOT_STEP;
+      if (!foreground || !open) {scrollX.stopAnimation(); scrollX.setValue(targetX); return;}
       clearTransitionWatchdog();
       isTransitioningRef.current = false;
       if (needsSnapRef.current) {
@@ -400,7 +531,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
         easing: EASE_ONEUI,
         useNativeDriver: true,
       }).start();
-    }, [vIdx, queueIndex, queue, scrollX, clearTransitionWatchdog]);
+    }, [vIdx, queueIndex, queue, scrollX, clearTransitionWatchdog,foreground,open]);
 
     useEffect(() => {
       return () => clearTransitionWatchdog();
@@ -457,6 +588,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
     const lastPlayAccentRef = useRef(targetAccentStr);
 
     useEffect(() => {
+      if (!foreground || !open) {playBlend.stopAnimation(); return;}
       if (targetAccentStr === lastPlayAccentRef.current) return;
       lastPlayAccentRef.current = targetAccentStr;
       if (playSlotRef.current === 'A') {
@@ -478,7 +610,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
           useNativeDriver: true,
         }).start();
       }
-    }, [targetAccentStr, playBlend]);
+    }, [targetAccentStr, playBlend, foreground, open]);
 
     // 6. Pre-mounted Free-Height Queue Bottom Sheet (ZERO addListener & ZERO mount hitch!)
     const queueY = useRef(new Animated.Value(QUEUE_SHEET_H)).current;
@@ -720,19 +852,58 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
       onPrevRef.current();
     }, [armTransitionWatchdog, clearTransitionWatchdog, scrollX]);
 
+    const pinchStartDistRef = useRef<number | null>(null);
+    const pinchTriggeredRef = useRef(false);
+    const openLyricsRef = useRef(openLyrics);
+    openLyricsRef.current = openLyrics;
+
     const swipeResponder = useMemo(
       () =>
         PanResponder.create({
-          onMoveShouldSetPanResponder: (_, g) => {
+          onStartShouldSetPanResponder: (evt) => evt.nativeEvent.touches.length === 2,
+          onMoveShouldSetPanResponder: (evt, g) => {
+            if (evt.nativeEvent.touches.length === 2) return true;
             if (isTransitioningRef.current) return false;
             const isHoriz = Math.abs(g.dx) > 16 && Math.abs(g.dx) > Math.abs(g.dy) * 1.15;
             const isVertDown = g.dy > 18 && g.dy > Math.abs(g.dx) * 1.3;
             return isHoriz || isVertDown;
           },
-          onPanResponderGrant: () => {
+          onPanResponderGrant: (evt) => {
             swipeAxisRef.current = null;
+            pinchTriggeredRef.current = false;
+            const touches = evt.nativeEvent.touches;
+            if (touches.length === 2) {
+              pinchStartDistRef.current = Math.hypot(
+                touches[1].pageX - touches[0].pageX,
+                touches[1].pageY - touches[0].pageY
+              );
+            } else {
+              pinchStartDistRef.current = null;
+            }
           },
-          onPanResponderMove: (_, g) => {
+          onPanResponderMove: (evt, g) => {
+            const touches = evt.nativeEvent.touches;
+            if (touches.length === 2) {
+              swipeAxisRef.current = null;
+              if (pinchTriggeredRef.current) return;
+              const dist = Math.hypot(
+                touches[1].pageX - touches[0].pageX,
+                touches[1].pageY - touches[0].pageY
+              );
+              if (pinchStartDistRef.current == null) {
+                pinchStartDistRef.current = dist;
+                return;
+              }
+              const base = Math.max(30, pinchStartDistRef.current);
+              // Pinch-out (zoom in) opens Lyrics smoothly!
+              if (dist / base >= 1.18 || dist - base >= 42) {
+                pinchTriggeredRef.current = true;
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                openLyricsRef.current();
+              }
+              return;
+            }
+            if (pinchTriggeredRef.current || pinchStartDistRef.current != null) return;
             if (isTransitioningRef.current) return;
             if (!swipeAxisRef.current) {
               if (g.dy > 7 && g.dy > Math.abs(g.dx) * 1.15) {
@@ -757,8 +928,12 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
             scrollX.setValue(-vIdxRef.current * SLOT_STEP + clamped);
           },
           onPanResponderRelease: (_, g) => {
+            const wasPinch = pinchTriggeredRef.current || pinchStartDistRef.current != null;
+            pinchStartDistRef.current = null;
+            pinchTriggeredRef.current = false;
             const axis = swipeAxisRef.current;
             swipeAxisRef.current = null;
+            if (wasPinch) return;
             if (axis === 'y') {
               onDismissEndRef.current(g.dy, g.vy);
               return;
@@ -780,8 +955,12 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
             }
           },
           onPanResponderTerminate: (_, g) => {
+            const wasPinch = pinchTriggeredRef.current || pinchStartDistRef.current != null;
+            pinchStartDistRef.current = null;
+            pinchTriggeredRef.current = false;
             const axis = swipeAxisRef.current;
             swipeAxisRef.current = null;
+            if (wasPinch) return;
             if (axis === 'y') {
               onDismissEndRef.current(g.dy, g.vy);
               return;
@@ -932,141 +1111,291 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
             lightTheme={false}
           />
 
-          {/* Header: < [Playlist name / Cantor / empty]   ...   v */}
-          <View style={styles.header} {...dismissPan.panHandlers}>
-            <View style={[styles.headerLeft, { flex: 1, marginRight: 10 }]}>
-              <TouchableOpacity
-                activeOpacity={0.75}
-                delayPressIn={0}
-                hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-                pressRetentionOffset={{ top: 36, bottom: 36, left: 36, right: 36 }}
-                onPress={onClose}
-                style={[styles.iconBtn, { backgroundColor: btnBg, borderColor: btnBorder }]}
-              >
-                <ChevronLeft size={22} color={textPrimary} />
-              </TouchableOpacity>
-              {!!headerContextLabel && (
-                <Text numberOfLines={1} style={[styles.heading, { color: textPrimary, flex: 1 }]}>
-                  {headerContextLabel}
-                </Text>
-              )}
-            </View>
-
-            <TouchableOpacity
-              activeOpacity={0.75}
-              delayPressIn={0}
-              hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-              pressRetentionOffset={{ top: 36, bottom: 36, left: 36, right: 36 }}
-              onPress={() => togglePopup()}
-              style={[styles.iconBtn, { backgroundColor: btnBg, borderColor: btnBorder }]}
-            >
-              <Animated.View
-                style={{
-                  transform: [
-                    {
-                      rotate: popupAnim.interpolate({
-                        inputRange: [0, 1],
-                        outputRange: ['0deg', '180deg'],
-                      }),
-                    },
-                  ],
-                }}
-              >
-                <ChevronDown size={20} color={textPrimary} />
-              </Animated.View>
-            </TouchableOpacity>
-          </View>
-
-          {/* Expanded Unified Gesture Zone: artwork + title/artist + open space above seek bar (swipe left/right to skip, drag down to close) */}
-          <View style={{ flex: 1 }} {...swipeResponder.panHandlers}>
-            {/* True Continuous Zero-Blink 5-Card Carousel (full size when paused + blurred side covers!) */}
-            <View style={styles.carouselViewport}>
-              <Animated.View
-                style={[
-                  styles.carouselTrack,
+          {/* Animated upper area: Artwork <-> Lyrics with smooth scale/fade/slide transitions */}
+          <View style={{ flex: 1, position: 'relative' }}>
+            <Animated.View
+              pointerEvents={lyricsOpen ? 'none' : 'auto'}
+              style={{
+                flex: 1,
+                opacity: lyricsAnim.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: [1, 0],
+                }),
+                transform: [
                   {
-                    transform: [{ translateX: scrollX }],
+                    scale: lyricsAnim.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [1, 0.94],
+                    }),
+                  },
+                  {
+                    translateY: lyricsAnim.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [0, -18],
+                    }),
+                  },
+                ],
+              }}
+            >
+              {/* Header: < [Playlist name / Cantor / empty]   ...   v */}
+              <View style={styles.header} {...dismissPan.panHandlers}>
+                <View style={[styles.headerLeft, { flex: 1, marginRight: 10 }]}>
+                  <TouchableOpacity
+                    activeOpacity={0.75}
+                    delayPressIn={0}
+                    hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+                    pressRetentionOffset={{ top: 36, bottom: 36, left: 36, right: 36 }}
+                    onPress={onClose}
+                    style={[styles.iconBtn, { backgroundColor: btnBg, borderColor: btnBorder }]}
+                  >
+                    <ChevronLeft size={22} color={textPrimary} />
+                  </TouchableOpacity>
+                  {!!headerContextLabel && (
+                    <Text numberOfLines={1} style={[styles.heading, { color: textPrimary, flex: 1 }]}>
+                      {headerContextLabel}
+                    </Text>
+                  )}
+                </View>
+
+                <TouchableOpacity
+                  activeOpacity={0.75}
+                  delayPressIn={0}
+                  hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+                  pressRetentionOffset={{ top: 36, bottom: 36, left: 36, right: 36 }}
+                  onPress={() => togglePopup()}
+                  style={[styles.iconBtn, { backgroundColor: btnBg, borderColor: btnBorder }]}
+                >
+                  <Animated.View
+                    style={{
+                      transform: [
+                        {
+                          rotate: popupAnim.interpolate({
+                            inputRange: [0, 1],
+                            outputRange: ['0deg', '180deg'],
+                          }),
+                        },
+                      ],
+                    }}
+                  >
+                    <ChevronDown size={20} color={textPrimary} />
+                  </Animated.View>
+                </TouchableOpacity>
+              </View>
+
+              {/* Expanded Unified Gesture Zone: swipe left/right to skip, drag down to close, double-tap to Like, pinch-zoom to open Lyrics */}
+              <View style={{ flex: 1 }} {...swipeResponder.panHandlers}>
+                {/* True Continuous Zero-Blink 5-Card Carousel */}
+                <View style={styles.carouselViewport}>
+                  <Animated.View
+                    style={[
+                      styles.carouselTrack,
+                      {
+                        transform: [{ translateX: scrollX }],
+                      },
+                    ]}
+                  >
+                    {visibleSlots.map(({ slotVIdx, delta, track: slotTrack }) => (
+                      <CarouselCard
+                        key={slotVIdx}
+                        slotVIdx={slotVIdx}
+                        track={slotTrack}
+                        scrollX={scrollX}
+                        isCenter={delta === 0}
+                        isPrev={delta === -1}
+                        isNext={delta === 1}
+                        isPlaying={isPlaying}
+                        onPressCenter={() => handleArtworkTap(true)}
+                        onPressPrev={animateToPrev}
+                        onPressNext={animateToNext}
+                      />
+                    ))}
+                  </Animated.View>
+
+                  {/* Animated double-tap heart feedback burst */}
+                  <Animated.View
+                    pointerEvents="none"
+                    style={[
+                      styles.heartBurstOverlay,
+                      {
+                        opacity: heartBurstAnim,
+                        transform: [
+                          {
+                            scale: heartBurstAnim.interpolate({
+                              inputRange: [0, 0.7, 1],
+                              outputRange: [0.45, 1.15, 1],
+                            }),
+                          },
+                        ],
+                      },
+                    ]}
+                  >
+                    <Heart
+                      size={78}
+                      color={heartBurstLiked ? accentColor : '#ffffff'}
+                      fill={heartBurstLiked ? accentColor : 'none'}
+                    />
+                  </Animated.View>
+                </View>
+
+                {/* Track Title + Clickable Artist (double-tap open area also Likes!) */}
+                <TouchableOpacity
+                  activeOpacity={1}
+                  onPress={() => handleArtworkTap(false)}
+                  style={{ flex: 1 }}
+                >
+                  <View style={styles.infoBlock}>
+                    <Text numberOfLines={2} style={[styles.trackTitle, { color: textPrimary }]}>
+                      {track.title}
+                    </Text>
+                    <TouchableOpacity
+                      activeOpacity={0.7}
+                      delayPressIn={0}
+                      disabled={!onPressArtist}
+                      hitSlop={{ top: 8, bottom: 10, left: 18, right: 18 }}
+                      pressRetentionOffset={{ top: 28, bottom: 28, left: 32, right: 32 }}
+                      onPress={() => onPressArtist?.(track)}
+                    >
+                      <Text numberOfLines={1} style={[styles.trackArtist, { color: textSecondary }]}>
+                        {track.artist}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  <View style={{ flex: 1 }} />
+                </TouchableOpacity>
+              </View>
+            </Animated.View>
+
+            {/* Animated Lyrics Overlay (stays open seamlessly across track changes!) */}
+            {lyricsMounted && (
+              <Animated.View
+                pointerEvents={lyricsOpen ? 'auto' : 'none'}
+                style={[
+                  StyleSheet.absoluteFill,
+                  {
+                    opacity: lyricsAnim,
+                    transform: [
+                      {
+                        translateY: lyricsAnim.interpolate({
+                          inputRange: [0, 1],
+                          outputRange: [28, 0],
+                        }),
+                      },
+                    ],
                   },
                 ]}
               >
-                {visibleSlots.map(({ slotVIdx, delta, track: slotTrack }) => (
-                  <CarouselCard
-                    key={slotVIdx}
-                    slotVIdx={slotVIdx}
-                    track={slotTrack}
-                    scrollX={scrollX}
-                    isCenter={delta === 0}
-                    isPrev={delta === -1}
-                    isNext={delta === 1}
-                    isPlaying={isPlaying}
-                    onPressCenter={onPickCover}
-                    onPressPrev={animateToPrev}
-                    onPressNext={animateToNext}
-                  />
-                ))}
+                <LyricsPane
+                  data={lyricsState.data}
+                  loading={lyricsState.loading}
+                  track={track}
+                  playlist={playlist}
+                  color={accentColor}
+                  close={() => closeLyrics(false)}
+                  seek={onSeek}
+                  active={foreground && open && lyricsOpen}
+                  followPlainTime={settings.lyricsFollowTime !== false}
+                />
               </Animated.View>
-            </View>
-
-            {/* Track Title + Clickable Artist (jumps to Tela do Cantor) */}
-            <View style={styles.infoBlock}>
-              <Text numberOfLines={2} style={[styles.trackTitle, { color: textPrimary }]}>
-                {track.title}
-              </Text>
-              <TouchableOpacity
-                activeOpacity={0.7}
-                delayPressIn={0}
-                disabled={!onPressArtist}
-                hitSlop={{ top: 8, bottom: 10, left: 18, right: 18 }}
-                pressRetentionOffset={{ top: 28, bottom: 28, left: 32, right: 32 }}
-                onPress={() => onPressArtist?.(track)}
-              >
-                <Text numberOfLines={1} style={[styles.trackArtist, { color: textSecondary }]}>
-                  {track.artist}
-                </Text>
-              </TouchableOpacity>
-            </View>
-
-            <View style={{ flex: 1 }} />
+            )}
           </View>
 
-          {/* Like (above start timestamp) & Samsung DND Ignore (above end timestamp) — offline tracks only */}
-          {!track.isOnline ? (
-            <View style={styles.waveMetaActionsRow}>
-              <TouchableOpacity
-                activeOpacity={0.72}
-                delayPressIn={0}
-                hitSlop={{ top: 14, bottom: 10, left: 16, right: 16 }}
-                pressRetentionOffset={{ top: 36, bottom: 36, left: 36, right: 36 }}
-                onPress={() => onToggleLike?.(track)}
-                style={styles.waveMetaBtn}
-              >
-                <Heart
-                  size={23}
-                  color={isLiked ? accentColor : textSecondary}
-                  fill={isLiked ? accentColor : 'none'}
-                />
-              </TouchableOpacity>
+          {/* Action Row above LiquidWaveBar:
+              - Hidden when Lyrics is open (gives maximum space for lyrics; close via top-left button or pinch-in)
+              - When Lyrics is closed & track has lyrics: Left = [Heart + Ignore (offline)], Right = [Lyrics button]
+              - When Lyrics is closed & track has NO lyrics: Left = [Heart], Right = [Ignore (offline)] */}
+          {!lyricsOpen && (() => {
+            const showLyricsBtn = hasLyrics;
+            if (!showLyricsBtn) {
+              return (
+                <View style={styles.waveMetaActionsRow}>
+                  <TouchableOpacity
+                    activeOpacity={0.72}
+                    delayPressIn={0}
+                    hitSlop={{ top: 14, bottom: 10, left: 16, right: 16 }}
+                    pressRetentionOffset={{ top: 36, bottom: 36, left: 36, right: 36 }}
+                    onPress={() => onToggleLike?.(track)}
+                    style={styles.waveMetaBtn}
+                  >
+                    <Heart
+                      size={23}
+                      color={isLiked ? accentColor : textSecondary}
+                      fill={isLiked ? accentColor : 'none'}
+                    />
+                  </TouchableOpacity>
 
-              <TouchableOpacity
-                activeOpacity={0.72}
-                delayPressIn={0}
-                hitSlop={{ top: 14, bottom: 10, left: 16, right: 16 }}
-                pressRetentionOffset={{ top: 36, bottom: 36, left: 36, right: 36 }}
-                onPress={() => onToggleIgnore?.(track)}
-                style={styles.waveMetaBtn}
-              >
-                <MinusCircle
-                  size={23}
-                  color={isIgnored ? '#ff6b6b' : textSecondary}
-                />
-              </TouchableOpacity>
-            </View>
-          ) : (
-            <View style={[styles.waveMetaActionsRow, { height: 28 }]} />
-          )}
+                  {!track.isOnline ? (
+                    <TouchableOpacity
+                      activeOpacity={0.72}
+                      delayPressIn={0}
+                      hitSlop={{ top: 14, bottom: 10, left: 16, right: 16 }}
+                      pressRetentionOffset={{ top: 36, bottom: 36, left: 36, right: 36 }}
+                      onPress={() => onToggleIgnore?.(track)}
+                      style={styles.waveMetaBtn}
+                    >
+                      <MinusCircle
+                        size={23}
+                        color={isIgnored ? '#ff6b6b' : textSecondary}
+                      />
+                    </TouchableOpacity>
+                  ) : (
+                    <View style={styles.waveMetaBtn} />
+                  )}
+                </View>
+              );
+            }
 
+            return (
+              <View style={styles.waveMetaActionsRow}>
+                <View style={styles.waveMetaLeftGroup}>
+                  <TouchableOpacity
+                    activeOpacity={0.72}
+                    delayPressIn={0}
+                    hitSlop={{ top: 14, bottom: 10, left: 14, right: 10 }}
+                    pressRetentionOffset={{ top: 36, bottom: 36, left: 36, right: 36 }}
+                    onPress={() => onToggleLike?.(track)}
+                    style={styles.waveMetaBtn}
+                  >
+                    <Heart
+                      size={23}
+                      color={isLiked ? accentColor : textSecondary}
+                      fill={isLiked ? accentColor : 'none'}
+                    />
+                  </TouchableOpacity>
+
+                  {!track.isOnline && (
+                    <TouchableOpacity
+                      activeOpacity={0.72}
+                      delayPressIn={0}
+                      hitSlop={{ top: 14, bottom: 10, left: 10, right: 14 }}
+                      pressRetentionOffset={{ top: 36, bottom: 36, left: 36, right: 36 }}
+                      onPress={() => onToggleIgnore?.(track)}
+                      style={styles.waveMetaBtn}
+                    >
+                      <MinusCircle
+                        size={22}
+                        color={isIgnored ? '#ff6b6b' : textSecondary}
+                      />
+                    </TouchableOpacity>
+                  )}
+                </View>
+
+                <TouchableOpacity
+                  activeOpacity={0.76}
+                  delayPressIn={0}
+                  accessibilityLabel={t('lyrics')}
+                  hitSlop={{ top: 12, bottom: 10, left: 14, right: 14 }}
+                  pressRetentionOffset={{ top: 36, bottom: 36, left: 36, right: 36 }}
+                  onPress={openLyrics}
+                  style={styles.waveMetaBtn}
+                >
+                  <MicVocal size={21} color={textPrimary} />
+                </TouchableOpacity>
+              </View>
+            );
+          })()}
           {/* Isolated 120fps Native Android Canvas Wave Progress Bar */}
-          <LiquidWaveBar
+          {foreground && open ? <LiquidWaveBar
             playlist={playlist}
             fallbackDuration={track.durationSec}
             isPlaying={isPlaying}
@@ -1075,7 +1404,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
             accentRgb={accentRgb}
             lightTheme={false}
             onSeek={onSeek}
-          />
+          /> : <View style={{height:58}} />}
 
           {/* Transport Controls */}
           <View style={styles.controlsRow}>
@@ -1169,7 +1498,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
             </TouchableOpacity>
           </View>
 
-          {/* Bottom Pull Handle */}
+          {/* Bottom Pull Handle (restored to classic Queue pull handle) */}
           <View {...bottomHandlePan.panHandlers}>
             <TouchableOpacity
               activeOpacity={0.75}
@@ -1292,6 +1621,31 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(
                 </View>
 
                 <View style={[styles.popupDivider, { backgroundColor: btnBorder }]} />
+
+                {(onDownloadTrack && track.isOnline) && (
+                  <TouchableOpacity
+                    disabled={isTrackDownloaded}
+                    style={[styles.popupAction, isTrackDownloaded && { opacity: 0.55 }]}
+                    onPress={() => {
+                      togglePopup(false);
+                      onDownloadTrack(track);
+                    }}
+                  >
+                    {isTrackDownloaded ? (
+                      <Check size={16} color="#68dba6" />
+                    ) : (
+                      <Download size={16} color={accentColor} />
+                    )}
+                    <Text
+                      style={[
+                        styles.popupActionText,
+                        { color: isTrackDownloaded ? '#68dba6' : accentColor },
+                      ]}
+                    >
+                      {isTrackDownloaded ? t('offlineReady') : t('downloadToPhone')}
+                    </Text>
+                  </TouchableOpacity>
+                )}
 
                 <TouchableOpacity style={styles.popupAction} onPress={() => openMetaEditor('title')}>
                   <Pencil size={16} color={textPrimary} />
@@ -1597,11 +1951,26 @@ const styles = StyleSheet.create({
     paddingHorizontal: 30,
     marginBottom: -4,
   },
+  waveMetaLeftGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 16,
+  },
   waveMetaBtn: {
     width: 34,
     height: 34,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  heartBurstOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 20,
   },
   controlsRow: {
     flexDirection: 'row',
@@ -1749,3 +2118,7 @@ const styles = StyleSheet.create({
   dialogBtns: { flexDirection: 'row', gap: 10, justifyContent: 'flex-end' },
   dialogBtn: { paddingHorizontal: 16, paddingVertical: 10, borderRadius: 12 },
 });
+
+CarouselCard.displayName = 'CarouselCard';
+QueueRow.displayName = 'QueueRow';
+NowPlayingModal.displayName = 'NowPlayingModal';

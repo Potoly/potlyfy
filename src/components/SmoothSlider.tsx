@@ -267,3 +267,5 @@ const styles = StyleSheet.create({
     borderWidth: 2.5,
   },
 });
+
+SmoothSlider.displayName = 'SmoothSlider';

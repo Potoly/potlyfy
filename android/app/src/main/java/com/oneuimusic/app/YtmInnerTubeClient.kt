@@ -135,14 +135,290 @@ object YtmInnerTubeClient {
             .build()
         return try {
             httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
+                if (!resp.isSuccessful) {
+                    DiagnosticRing.add("InnerTube", "${req.url.encodedPath} HTTP ${resp.code}")
+                    return null
+                }
                 val body = resp.body?.string() ?: return null
                 JSONObject(body)
             }
         } catch (e: Exception) {
+            DiagnosticRing.add("InnerTube", e.toString())
             Log.w(TAG, "InnerTube request failed: ${e.message}")
             null
         }
+    }
+
+    private fun findObject(value: Any?, key: String): JSONObject? {
+        when (value) {
+            is JSONObject -> {
+                value.optJSONObject(key)?.let { return it }
+                for (name in value.keys()) findObject(value.opt(name), key)?.let { return it }
+            }
+            is JSONArray -> for (i in 0 until value.length()) findObject(value.opt(i), key)?.let { return it }
+        }
+        return null
+    }
+
+    fun getSimilarSongs(videoId: String, limit: Int = 18): JSONArray {
+        val out = JSONArray()
+        val seed = videoId.trim()
+        if (seed.isBlank()) return out
+        val payload = JSONObject()
+            .put("context", buildContext())
+            .put("videoId", seed)
+            .put("playlistId", "RDAMVM$seed")
+            .put("enablePersistentPlaylistPanel", true)
+            .put("isAudioOnly", true)
+        val resp = postJson("https://music.youtube.com/youtubei/v1/next?prettyPrint=false", payload)
+            ?: return out
+        val panel = findObject(resp, "playlistPanelRenderer") ?: return out
+        val contents = panel.optJSONArray("contents") ?: return out
+        val seen = mutableSetOf(seed)
+        for (i in 0 until contents.length()) {
+            val row = contents.optJSONObject(i)?.optJSONObject("playlistPanelVideoRenderer") ?: continue
+            val vid = row.optString("videoId", "").trim()
+            if (vid.isBlank() || !seen.add(vid)) continue
+            val title = joinRuns(row.optJSONObject("title")).trim()
+            val artist = joinRuns(row.optJSONObject("shortBylineText")).trim()
+                .substringBefore(" • ").trim()
+            if (title.isBlank() || artist.isBlank()) continue
+            val duration = parseDurationSec(joinRuns(row.optJSONObject("lengthText")))
+            val thumb = extractThumb(row.optJSONObject("thumbnail"))
+            out.put(
+                JSONObject()
+                    .put("kind", "song")
+                    .put("videoId", vid)
+                    .put("title", title)
+                    .put("artist", artist)
+                    .put("subtitle", artist)
+                    .put("durationSec", duration)
+                    .put("thumbnailUrl", thumb)
+            )
+            if (out.length() >= limit) break
+        }
+        DiagnosticRing.add("radio", "getSimilarSongs seed=$seed returned=${out.length()}")
+        return out
+    }
+
+    fun plainLyrics(videoId: String): String {
+        val next = postJson("https://music.youtube.com/youtubei/v1/next?prettyPrint=false",
+            JSONObject().put("context", buildContext()).put("videoId", videoId)) ?: return ""
+        val tabs = findObject(next, "watchNextTabbedResultsRenderer")?.optJSONArray("tabs") ?: return ""
+        for (i in 0 until tabs.length()) {
+            val endpoint = findObject(tabs.opt(i), "browseEndpoint") ?: continue
+            val id = endpoint.optString("browseId")
+            if (!id.startsWith("MPLY") && !endpoint.toString().contains("MUSIC_PAGE_TYPE_TRACK_LYRICS")) continue
+            val page = postBrowse(id) ?: continue
+            return joinRuns(findObject(page, "musicDescriptionShelfRenderer")?.optJSONObject("description"))
+        }
+        return ""
+    }
+
+    // Separate cover cache, shared socket pool. Signed audio and account responses never enter this cache.
+    @Volatile private var coverClient: OkHttpClient? = null
+    @Synchronized fun initCoverCache(context: android.content.Context) {
+        if (coverClient != null) return
+        val dir = java.io.File(context.cacheDir, "cover_http")
+        coverClient = httpClient.newBuilder().cache(okhttp3.Cache(dir, 24L * 1024 * 1024)).build()
+    }
+
+    fun coverBytes(url: String): ByteArray? {
+        val req = Request.Builder().url(url).header("User-Agent","Mozilla/5.0").build()
+        return (coverClient ?: httpClient).newCall(req).execute().use {
+            if (!it.isSuccessful) null else it.body?.bytes()
+        }
+    }
+
+    class YoutubeApiException(
+        val httpCode: Int,
+        val reason: String,
+        message: String
+    ) : RuntimeException(message)
+
+    private val google by lazy {
+        httpClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
+    }
+
+    private fun extractGoogleApiReason(body: String): String {
+        return try {
+            val root = JSONObject(body)
+            val err = root.optJSONObject("error") ?: return ""
+            val first = err.optJSONArray("errors")?.optJSONObject(0)
+            first?.optString("reason").orEmpty().ifBlank { err.optString("status").orEmpty() }
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun pickThumbUrl(snippet: JSONObject?): String {
+        val thumbs = snippet?.optJSONObject("thumbnails") ?: return ""
+        for (k in listOf("maxres", "standard", "high", "medium", "default")) {
+            val u = thumbs.optJSONObject(k)?.optString("url").orEmpty()
+            if (u.isNotBlank()) return u
+        }
+        return ""
+    }
+
+    fun revoke(token: String): Boolean {
+        val body = okhttp3.FormBody.Builder().add("token", token).build()
+        val request = Request.Builder().url("https://oauth2.googleapis.com/revoke").post(body).build()
+        return google.newCall(request).execute().use { it.isSuccessful }
+    }
+
+    fun accountChannelInfo(token: String): JSONObject {
+        val url = "https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true&maxResults=1"
+        val req = Request.Builder().url(url).header("Authorization", "Bearer $token").build()
+        val data = google.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                val reason = extractGoogleApiReason(raw)
+                DiagnosticRing.add("login", "YouTube channel HTTP ${resp.code} $reason".trim())
+                throw YoutubeApiException(resp.code, reason, "YouTube HTTP ${resp.code}")
+            }
+            JSONObject(raw)
+        }
+        val items = data.optJSONArray("items")
+        val first = if (items != null && items.length() > 0) items.optJSONObject(0) else null
+        val snippet = first?.optJSONObject("snippet")
+        return JSONObject().apply {
+            put("hasChannel", snippet != null)
+            put("title", snippet?.optString("title").orEmpty())
+            put("handle", snippet?.optString("customUrl").orEmpty())
+            put("thumbnailUrl", pickThumbUrl(snippet))
+        }
+    }
+
+    private fun musicRows(ids: List<String>, liked: Boolean, active: () -> Boolean): Map<String, JSONObject> {
+        if (ids.isEmpty()) return emptyMap()
+        val result = mutableMapOf<String, JSONObject>()
+        val nonMusicPattern = Regex("""(?i)\b(podcast|vlog|shorts|#shorts|gameplay|react|reagindo|interview|entrevista|cortes)\b""")
+        var anyBatchSucceeded = false
+        for (chunk in ids.distinct().chunked(25)) {
+            if (!active()) throw java.util.concurrent.CancellationException("inactive")
+            val response = postJson(
+                "https://music.youtube.com/youtubei/v1/music/get_queue?prettyPrint=false",
+                JSONObject().put("context", buildContext()).put("videoIds", JSONArray(chunk))
+            )
+            val rows = response?.optJSONArray("queueDatas")
+            if (rows == null) {
+                DiagnosticRing.add("login", "musicRows batch skipped size=${chunk.size}")
+                continue
+            }
+            anyBatchSucceeded = true
+            val chunkSet = chunk.toHashSet()
+            for (i in 0 until rows.length()) {
+                val row = findObject(rows.opt(i), "playlistPanelVideoRenderer") ?: continue
+                val videoId = row.optString("videoId")
+                if (videoId !in chunkSet) continue
+                val kind = findObject(row.optJSONObject("navigationEndpoint"), "watchEndpointMusicConfig")
+                    ?.optString("musicVideoType").orEmpty()
+                val duration = parseDurationSec(joinRuns(row.optJSONObject("lengthText")))
+                val artist = joinRuns(row.optJSONObject("shortBylineText")).trim()
+                val title = joinRuns(row.optJSONObject("title")).trim()
+                if (liked) {
+                    val validMusicType = kind == "MUSIC_VIDEO_TYPE_ATV" || kind == "MUSIC_VIDEO_TYPE_OMV"
+                    if (!validMusicType || artist.isEmpty() || duration <= 0 || duration > 1200 ||
+                        title.isBlank() || nonMusicPattern.containsMatchIn(title)
+                    ) {
+                        continue
+                    }
+                }
+                result[videoId] = JSONObject()
+                    .put("kind", "song")
+                    .put("videoId", videoId)
+                    .put("title", title)
+                    .put("artist", artist)
+                    .put("durationSec", duration)
+                    .put("thumbnailUrl", extractThumb(row.optJSONObject("thumbnail")))
+            }
+        }
+        if (liked && !anyBatchSucceeded) {
+            error("Music catalog unavailable")
+        }
+        return result
+    }
+
+    fun accountData(token: String, id: String, active: () -> Boolean): JSONArray {
+        val out = JSONArray()
+        fun pages(path: String, handle: (JSONArray) -> Unit) {
+            val visited = mutableSetOf<String>()
+            var page = ""
+            do {
+                if (!active()) throw java.util.concurrent.CancellationException("inactive")
+                val pageParam = if (page.isNotEmpty()) {
+                    "&pageToken=" + java.net.URLEncoder.encode(page, "UTF-8")
+                } else ""
+                val url = "https://www.googleapis.com/youtube/v3/$path&maxResults=50$pageParam"
+                val req = Request.Builder().url(url).header("Authorization", "Bearer $token").build()
+                val data = google.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        val reason = extractGoogleApiReason(raw)
+                        DiagnosticRing.add("login", "YouTube HTTP ${resp.code} $reason".trim())
+                        throw YoutubeApiException(resp.code, reason, "YouTube HTTP ${resp.code}")
+                    }
+                    JSONObject(raw)
+                }
+                handle(data.optJSONArray("items") ?: JSONArray())
+                page = data.optString("nextPageToken")
+            } while (page.isNotEmpty() && visited.add(page))
+        }
+        if (id.isEmpty()) {
+            pages("channels?part=snippet,contentDetails&mine=true") { channels ->
+                val likes = findObject(channels, "relatedPlaylists")?.optString("likes").orEmpty()
+                if (likes.isNotBlank()) out.put(JSONObject().put("id", likes).put("liked", true))
+            }
+            pages("playlists?part=snippet&mine=true") { items ->
+                for (i in 0 until items.length()) {
+                    val pl = items.getJSONObject(i)
+                    val s = pl.optJSONObject("snippet") ?: continue
+                    val plId = pl.optString("id").orEmpty()
+                    if (plId.isBlank()) continue
+                    out.put(
+                        JSONObject()
+                            .put("id", plId)
+                            .put("title", s.optString("title"))
+                            .put("cover", pickThumbUrl(s))
+                    )
+                }
+            }
+        } else {
+            require(id.matches(Regex("[A-Za-z0-9_-]+")))
+            val liked = id.startsWith("LL") || id == "LM"
+            pages("playlistItems?part=snippet&playlistId=$id") { items ->
+                val songs = (0 until items.length()).mapNotNull { items.optJSONObject(it)?.optJSONObject("snippet") }
+                val ids = songs.map { it.optJSONObject("resourceId")?.optString("videoId").orEmpty() }
+                if (!active()) throw java.util.concurrent.CancellationException("inactive")
+                val catalog = musicRows(ids.filter { it.isNotBlank() }, liked, active)
+                for ((idx, s) in songs.withIndex()) {
+                    val vid = ids[idx]
+                    if (vid.isBlank()) continue
+                    val rawTitle = s.optString("title").trim()
+                    if (rawTitle.equals("Deleted video", ignoreCase = true) ||
+                        rawTitle.equals("Private video", ignoreCase = true)
+                    ) continue
+                    val row = catalog[vid]
+                    if (row != null) {
+                        out.put(row)
+                    } else if (!liked && s.has("videoOwnerChannelTitle")) {
+                        val owner = s.optString("videoOwnerChannelTitle").trim()
+                        if (rawTitle.isNotBlank() && owner.isNotBlank()) {
+                            out.put(
+                                JSONObject()
+                                    .put("videoId", vid)
+                                    .put("kind", "song")
+                                    .put("title", rawTitle)
+                                    .put("artist", owner)
+                                    .put("thumbnailUrl", pickThumbUrl(s))
+                                    .put("durationSec", 0)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        return out
     }
 
     private fun postSearch(query: String, params: String?): JSONObject? {
@@ -200,7 +476,7 @@ object YtmInnerTubeClient {
     }
 
     /**
-     * Ultra-fast (~0.5-1.2s) playlist entry extractor via InnerTube /browse (+ pagination up to ~600 tracks).
+     * Ultra-fast (~0.5-1.2s) playlist entry extractor via InnerTube /browse (paginated).
      * Replaces the slow ~12s yt-dlp --flat-playlist cold start during playlist downloads & updates!
      */
     fun fetchPlaylistEntriesFast(urlOrId: String): List<YtmPlaylistEntry> {
@@ -268,10 +544,8 @@ object YtmInnerTubeClient {
             }
         }
 
-        // Follow up to 6 continuation pages (~600 tracks total)
-        var page = 0
-        while (nextToken.isNotBlank() && page < 6) {
-            page++
+        val visited = mutableSetOf<String>()
+        while (nextToken.isNotBlank() && visited.add(nextToken)) {
             val contJson = postBrowse(browseId, nextToken) ?: break
             nextToken = ""
 
@@ -307,7 +581,7 @@ object YtmInnerTubeClient {
     }
 
     private fun joinRuns(textObj: JSONObject?): String {
-        val runs = textObj?.optJSONArray("runs") ?: return ""
+        val runs = textObj?.optJSONArray("runs") ?: return textObj?.optString("simpleText").orEmpty()
         val sb = StringBuilder()
         for (i in 0 until runs.length()) {
             sb.append(runs.optJSONObject(i)?.optString("text", "") ?: "")
@@ -338,6 +612,7 @@ object YtmInnerTubeClient {
             ?: container.optJSONObject("croppedSquareThumbnailRenderer")
                 ?.optJSONObject("thumbnail")
                 ?.optJSONArray("thumbnails")
+            ?: container.optJSONArray("thumbnails")
             ?: container.optJSONObject("thumbnail")
                 ?.optJSONArray("thumbnails")
         if (thumbs != null && thumbs.length() > 0) {
@@ -644,7 +919,7 @@ object YtmInnerTubeClient {
                         put("items", items)
                     })
                 }
-                if (sections.length() >= 5) break
+                if (sections.length() >= 10) break
             }
         }
 
@@ -696,6 +971,8 @@ object YtmInnerTubeClient {
         var thumb = ""
         var playlistId = if (cleanId.startsWith("VL")) cleanId.removePrefix("VL") else ""
         val tracks = JSONArray()
+        val artistAlbums = JSONArray()
+        val artistSingles = JSONArray()
 
         // 1. Parse header (supports twoColumnBrowseResultsRenderer & singleColumnBrowseResultsRenderer)
         val contents = json.optJSONObject("contents")
@@ -767,15 +1044,57 @@ object YtmInnerTubeClient {
         if (shelfSections != null) {
             for (sIdx in 0 until shelfSections.length()) {
                 val sec = shelfSections.optJSONObject(sIdx) ?: continue
+                if (cleanId.startsWith("UC")) {
+                    val carousel = sec.optJSONObject("musicCarouselShelfRenderer")
+                    if (carousel != null) {
+                        val cTitle = joinRuns(
+                            carousel.optJSONObject("header")
+                                ?.optJSONObject("musicCarouselShelfBasicHeaderRenderer")
+                                ?.optJSONObject("title")
+                        ).lowercase()
+                        val targetArr = when {
+                            cTitle.contains("album") || cTitle.contains("álbum") || cTitle.contains("álbuns") -> artistAlbums
+                            cTitle.contains("single") || cTitle.contains("ep") -> artistSingles
+                            else -> null
+                        }
+                        if (targetArr != null) {
+                            val cItems = carousel.optJSONArray("contents")
+                            if (cItems != null) {
+                                for (cIdx in 0 until cItems.length().coerceAtMost(24)) {
+                                    val entry = cItems.optJSONObject(cIdx) ?: continue
+                                    val parsed = entry.optJSONObject("musicTwoRowItemRenderer")?.let { parseTwoRowItem(it) }
+                                        ?: entry.optJSONObject("musicResponsiveListItemRenderer")?.let { parseResponsiveItem(it) }
+                                        ?: continue
+                                    if (parsed.optString("browseId", "").isNotBlank()) {
+                                        targetArr.put(parsed)
+                                    }
+                                }
+                            }
+                        }
+                        continue
+                    }
+                }
                 val shelfObj = sec.optJSONObject("musicShelfRenderer")
                     ?: sec.optJSONObject("musicPlaylistShelfRenderer")
                     ?: continue
                 val shelfItems = shelfObj.optJSONArray("contents")
                 collectSongsFromItems(shelfItems)
+                var token = extractContinuationToken(shelfObj)
+                val visited = mutableSetOf<String>()
+                while (token.isNotBlank() && visited.add(token)) {
+                    val page = postBrowse(cleanId, token) ?: error("Incomplete collection")
+                    val data = page.optJSONObject("continuationContents")
+                    val continuation = data?.optJSONObject("musicPlaylistShelfContinuation")
+                        ?: data?.optJSONObject("musicShelfContinuation")
+                        ?: JSONObject().put("contents", findObject(page, "appendContinuationItemsAction")
+                            ?.optJSONArray("continuationItems") ?: error("Missing continuation"))
+                    collectSongsFromItems(continuation.optJSONArray("contents"))
+                    token = extractContinuationToken(continuation)
+                }
 
                 // On YouTube Music Artist pages (UC...), the top Songs shelf only previews 5 tracks
                 // and exposes bottomEndpoint / title navigationEndpoint pointing to the full songs playlist/browseId!
-                if (allSongsBrowseId.isBlank()) {
+                if (cleanId.startsWith("UC") && allSongsBrowseId.isBlank()) {
                     val bottomBrowse = shelfObj.optJSONObject("bottomEndpoint")
                         ?.optJSONObject("browseEndpoint")
                     val titleRuns = shelfObj.optJSONObject("title")?.optJSONArray("runs")
@@ -905,6 +1224,8 @@ object YtmInnerTubeClient {
             put("subtitle", subtitle)
             put("thumbnailUrl", thumb)
             put("tracks", tracks)
+            if (artistAlbums.length() > 0) put("albums", artistAlbums)
+            if (artistSingles.length() > 0) put("singles", artistSingles)
         }
     }
 
@@ -1014,7 +1335,7 @@ object YtmInnerTubeClient {
      * Searches the canonical artist on YouTube Music, browses their official channel page,
      * collects Albums + Singles/EPs shelves, and resolves each release's official tracklist in parallel.
      */
-    fun getArtistDiscography(artistName: String): JSONArray {
+    fun getArtistDiscography(artistName: String, latestOnly: Boolean = false): JSONArray {
         val out = JSONArray()
         val clean = artistName.trim()
         if (clean.length < 2) return out
@@ -1104,7 +1425,7 @@ object YtmInnerTubeClient {
                 ?.optJSONObject("browseEndpoint")
                 ?.optString("browseId", "")
                 .orEmpty()
-            if (moreBrowseId.isNotBlank() && shelfKind == "album") {
+            if (!latestOnly && moreBrowseId.isNotBlank() && shelfKind == "album") {
                 val moreJson = postBrowse(moreBrowseId)
                 val gridItems = moreJson?.optJSONObject("contents")
                     ?.optJSONObject("singleColumnBrowseResultsRenderer")
@@ -1119,6 +1440,14 @@ object YtmInnerTubeClient {
                     ?.optJSONArray("items")
                 addStubsFromItems(gridItems, shelfKind)
             }
+        }
+
+        if (latestOnly) {
+            for (stub in stubs.distinctBy { it.kind }) {
+                out.put(JSONObject().put("kind", "album").put("title", stub.title).put("artist", clean)
+                    .put("browseId", stub.browseId).put("thumbnailUrl", stub.coverUrl))
+            }
+            return out
         }
 
         // Prioritize albums first, cap at 16 releases so lookup completes in ~400-700ms total
@@ -1328,7 +1657,10 @@ object YtmInnerTubeClient {
         onProgress: (Float) -> Unit
     ): Boolean {
         val streamUrl = resolveDirectAudioUrl(videoId)
-        if (streamUrl.isBlank()) return false
+        if (streamUrl.isBlank()) {
+            DiagnosticRing.add("download", "$videoId stream unavailable")
+            return false
+        }
 
         val tmpFile = java.io.File(destFile.parentFile, "${destFile.name}.part")
         val chunkSize = 512L * 1024L
@@ -1398,7 +1730,8 @@ object YtmInnerTubeClient {
                 fos.flush()
             }
 
-            if (isCancelled() || !tmpFile.exists() || tmpFile.length() < 16384L) {
+            if (isCancelled() || !tmpFile.exists() || tmpFile.length() < 16384L || (totalBytes>0 && offset!=totalBytes)) {
+                DiagnosticRing.add("download", "$videoId incomplete $offset/$totalBytes")
                 tmpFile.delete()
                 return false
             }
@@ -1410,6 +1743,7 @@ object YtmInnerTubeClient {
             onProgress(100f)
             true
         } catch (e: Exception) {
+            DiagnosticRing.add("download", "$videoId $e")
             Log.w(TAG, "downloadAudioNative failed ($videoId): ${e.message}")
             try { tmpFile.delete() } catch (_: Exception) {}
             false

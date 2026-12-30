@@ -11,6 +11,7 @@ export interface Track {
   addedAt: number;
   onlineVideoId?: string;
   isOnline?: boolean;
+  spotifyId?: string;
   youtubeUrl?: string;
 }
 
@@ -20,6 +21,8 @@ export interface Album {
   artist?: string;
   coverUri?: string;
   sourceUrl?: string;
+  online?: boolean;
+  accountSource?: boolean;
   pinned?: boolean;
   lastPlayedAt?: number;
   lastTrackId?: string;
@@ -90,6 +93,7 @@ export interface AppSettings {
   crossfadeSec: number; // 0 to 12
   skipSilence: boolean;
   lockScreenControls: boolean;
+  lyricsFollowTime?: boolean;
   noDuplicates: boolean;
   queueMode: QueueMode;
   lightIntensity: number; // 0 to 0.85
@@ -111,6 +115,7 @@ export interface AppSettings {
   miniPlayerStyle?: Partial<MiniPlayerStyleConfig>; // User-customized Mini-Player glass & geometry
   savedMiniPlayerPresets?: SavedMiniPlayerPreset[]; // User-saved Mini-Player configurations
   likedTrackUris?: Record<string, boolean>; // audioUri -> liked flag for "Músicas favoritas"
+  likedOnlineTracks?: Record<string, Track>; // audioUri -> cached Track metadata for liked online songs
   lastPermissionPromptAt?: number; // Timestamp of last missing-permissions reminder (throttled to ~3 days)
   autoUpdateCheckDisabled?: boolean; // User tapped "Não perguntar novamente" on startup update prompt
   ignoredUpdateVersion?: string; // Specific GitHub release version user tapped "Ignorar" on
@@ -150,6 +155,7 @@ export interface NativePerformanceStats {
 }
 
 export interface YtmExploreItem {
+  spotifyId?: string;
   kind: 'song' | 'album' | 'playlist' | 'artist';
   videoId?: string;
   browseId?: string;
@@ -175,6 +181,8 @@ export interface YtmCollectionDetail {
   subtitle: string;
   thumbnailUrl: string;
   tracks: YtmExploreItem[];
+  albums?: YtmExploreItem[];
+  singles?: YtmExploreItem[];
 }
 
 export interface DownloadProgressEvent {
@@ -212,6 +220,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   crossfadeSec: 0,
   skipSilence: false,
   lockScreenControls: true,
+  lyricsFollowTime: true,
   noDuplicates: true,
   queueMode: 'replace_all',
   lightIntensity: 0.42,

@@ -1,6 +1,7 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
+  ActivityIndicator, AppState,
   BackHandler,
   FlatList,
   Image,
@@ -12,7 +13,7 @@ import {
   View,
 } from 'react-native';
 import {
-  ArrowLeft,
+  ArrowLeft, Plus, MoreVertical, Check,
   ChevronRight,
   Compass,
   Download,
@@ -25,12 +26,13 @@ import {
 } from 'lucide-react-native';
 import type { YtmCollectionDetail, YtmExploreItem, YtmExploreSection } from '../types/music';
 import { ytmGetCollection, ytmGetHome, ytmPrefetchStreamUrl, ytmSearch } from '../native/YtmDownloader';
+import { findLocalMatch, type DownloadedTrackIndex } from '../utils/online';
 import { formatTime } from './LiquidWaveBar';
 import { useI18n } from '../i18n/translations';
 
 type ExploreFilter = 'songs' | 'albums' | 'playlists' | 'artists';
 
-const FILTER_TABS: Array<{ id: ExploreFilter; labelKey: 'exploreFilterSongs' | 'exploreFilterAlbums' | 'exploreFilterPlaylists' | 'exploreFilterArtists' }> = [
+const FILTER_TABS: { id: ExploreFilter; labelKey: 'exploreFilterSongs' | 'exploreFilterAlbums' | 'exploreFilterPlaylists' | 'exploreFilterArtists' }[] = [
   { id: 'songs', labelKey: 'exploreFilterSongs' },
   { id: 'albums', labelKey: 'exploreFilterAlbums' },
   { id: 'playlists', labelKey: 'exploreFilterPlaylists' },
@@ -42,14 +44,20 @@ interface ExploreViewProps {
   lightTheme: boolean;
   currentOnlineVideoId: string | null;
   loadingVideoId: string | null;
-  isDownloading: boolean;
   downloadedVideoIds?: Set<string>;
   downloadedMetaKeys?: Set<string>;
+  downloadedTrackIndex?: DownloadedTrackIndex;
   headerComponent?: React.ReactElement | null;
+  renderPlaylistsSection?: (isOffline: boolean) => React.ReactNode;
   isActive?: boolean;
+  onOnlineStatusChange?: (online: boolean) => void;
   onPlayOnlineTrack: (item: YtmExploreItem, listContext?: YtmExploreItem[]) => void;
-  onDownloadOnlineTrack: (item: YtmExploreItem) => void;
-  onDownloadOnlineCollection: (sourceUrl: string, title: string) => void;
+  jobs:string[];
+  downloadPct:number;
+  onInstall:(detail:YtmCollectionDetail)=>void;
+  onOptions: (item: YtmExploreItem) => void;
+  onSave: (url:string,name?:string,into?:string,detail?:YtmCollectionDetail)=>void;
+  recommendations: YtmExploreItem[];
   onActiveCollectionCoverChange?: (coverUri: string | null) => void;
   initialSearch?: { query: string; filter?: ExploreFilter; tick: number } | null;
 }
@@ -74,29 +82,51 @@ function normExploreMatchKey(title: string, artist: string): string {
 export const ExploreView: React.FC<ExploreViewProps> = React.memo(
   ({
     accentRgb,
-    lightTheme,
     currentOnlineVideoId,
     loadingVideoId,
-    isDownloading,
     downloadedVideoIds,
     downloadedMetaKeys,
+    downloadedTrackIndex,
     headerComponent,
+    renderPlaylistsSection,
     isActive = true,
+    onOnlineStatusChange,
     onPlayOnlineTrack,
-    onDownloadOnlineTrack,
-    onDownloadOnlineCollection,
+    onOptions, onSave, recommendations, jobs, downloadPct, onInstall,
     onActiveCollectionCoverChange,
     initialSearch,
   }) => {
     const { t } = useI18n();
     const [query, setQuery] = useState('');
+    const [searchResults, setSearchResults] = useState<YtmExploreItem[]>([]);
+    const [searching, setSearching] = useState(false);
+    const [recent,setRecent] = useState<string[]>([]);
+    useEffect(()=>{
+      AsyncStorage.getItem('explore:recent').then(raw=>{
+        if (raw) setRecent(JSON.parse(raw));
+      }).catch(()=>{});
+    },[]);
+    const remember = useCallback((value:string)=>{
+      const q=value.trim();
+      if (!q) return;
+      if (recent[0]===q) return;
+      const next=[q,...recent.filter(r=>r.toLowerCase()!==q.toLowerCase())].slice(0,10);
+      setRecent(next);
+      AsyncStorage.setItem('explore:recent',JSON.stringify(next)).catch(()=>{});
+    },[recent]);
+    useEffect(()=>{
+      if (!isActive || !query.trim() || !searchResults.length || searching) return;
+      const timer=setTimeout(()=>remember(query),1200);
+      return ()=>clearTimeout(timer);
+    },[query,searchResults,searching,isActive,remember]);
+
     const [filter, setFilter] = useState<ExploreFilter>('songs');
     const [homeSections, setHomeSections] = useState<YtmExploreSection[]>([]);
     const [homeLoading, setHomeLoading] = useState(false);
-    const [searchResults, setSearchResults] = useState<YtmExploreItem[]>([]);
-    const [searching, setSearching] = useState(false);
+    const [homeTried, setHomeTried] = useState(false);
     const [activeCollection, setActiveCollection] = useState<YtmCollectionDetail | null>(null);
     const [collectionLoading, setCollectionLoading] = useState(false);
+    const [showAllArtistSongs, setShowAllArtistSongs] = useState(false);
     const searchSeqRef = useRef(0);
     const collectionSeqRef = useRef(0);
     const homeLoadedRef = useRef(false);
@@ -115,15 +145,21 @@ export const ExploreView: React.FC<ExploreViewProps> = React.memo(
       try {
         const secs = await ytmGetHome();
         setHomeSections(secs);
+        onOnlineStatusChange?.(secs.length > 0);
+        if (secs.length === 0) {
+          // Allow silent re-attempt next time Home becomes active (e.g. after reconnecting to Wi-Fi)
+          homeLoadedRef.current = false;
+        }
         // Silently warm top 2 songs from home feed over HTTP/2 -> 0ms instant tap!
         const topHomeSongs = secs
           .flatMap((s) => s.items || [])
           .filter((it) => it.kind === 'song' && it.videoId)
           .slice(0, 2);
         for (const s of topHomeSongs) {
-          if (s.videoId) ytmPrefetchStreamUrl(s.videoId).catch(() => {});
+          if (AppState.currentState==='active' && s.videoId) ytmPrefetchStreamUrl(s.videoId).catch(() => {});
         }
       } finally {
+        setHomeTried(true);
         setHomeLoading(false);
       }
     }, []);
@@ -169,7 +205,7 @@ export const ExploreView: React.FC<ExploreViewProps> = React.memo(
           // Silently prefetch top 3 song results via native OkHttp HTTP/2 -> 0ms play on tap!
           const topSongs = items.filter((it) => it.kind === 'song' && it.videoId).slice(0, 3);
           for (const s of topSongs) {
-            if (s.videoId) ytmPrefetchStreamUrl(s.videoId).catch(() => {});
+            if (AppState.currentState==='active' && s.videoId) ytmPrefetchStreamUrl(s.videoId).catch(() => {});
           }
         }
       } finally {
@@ -186,10 +222,11 @@ export const ExploreView: React.FC<ExploreViewProps> = React.memo(
       setCollectionLoading(false);
       setFilter(nextFilter);
       setQuery(initialSearch.query.trim());
-      runSearch(initialSearch.query.trim(), nextFilter);
-    }, [initialSearch?.tick, initialSearch?.query, initialSearch?.filter, runSearch]);
+
+    }, [initialSearch]);
 
     useEffect(() => {
+      if (!isActive) return;
       const clean = query.trim();
       if (!clean) {
         searchSeqRef.current++;
@@ -201,11 +238,12 @@ export const ExploreView: React.FC<ExploreViewProps> = React.memo(
         runSearch(clean, filter);
       }, 420);
       return () => clearTimeout(timer);
-    }, [query, filter, runSearch]);
+    }, [query, filter, runSearch,isActive]);
 
     const openCollection = useCallback(async (item: YtmExploreItem) => {
       if (!item.browseId) return;
       const seq = ++collectionSeqRef.current;
+      setShowAllArtistSongs(false);
       setCollectionLoading(true);
       setActiveCollection({
         browseId: item.browseId,
@@ -236,7 +274,7 @@ export const ExploreView: React.FC<ExploreViewProps> = React.memo(
             .filter((t) => t.kind === 'song' && t.videoId)
             .slice(0, 3);
           for (const s of topColSongs) {
-            if (s.videoId) ytmPrefetchStreamUrl(s.videoId).catch(() => {});
+            if (AppState.currentState==='active' && s.videoId) ytmPrefetchStreamUrl(s.videoId).catch(() => {});
           }
         }
       } finally {
@@ -260,6 +298,21 @@ export const ExploreView: React.FC<ExploreViewProps> = React.memo(
     const isItemDownloaded = useCallback(
       (item: YtmExploreItem): boolean => {
         if (item.kind !== 'song') return false;
+        if (downloadedTrackIndex) {
+          if (
+            findLocalMatch(
+              {
+                title: item.title,
+                artist: item.artist || '',
+                videoId: item.videoId,
+                durationSec: item.durationSec,
+              },
+              downloadedTrackIndex
+            )
+          ) {
+            return true;
+          }
+        }
         if (item.videoId && downloadedVideoIds?.has(item.videoId)) return true;
         if (downloadedMetaKeys && downloadedMetaKeys.size > 0 && item.title) {
           const mk = normExploreMatchKey(item.title, item.artist || '');
@@ -267,8 +320,22 @@ export const ExploreView: React.FC<ExploreViewProps> = React.memo(
         }
         return false;
       },
-      [downloadedVideoIds, downloadedMetaKeys]
+      [downloadedTrackIndex, downloadedVideoIds, downloadedMetaKeys]
     );
+
+    const actions = (item:YtmExploreItem) => {
+      const song = item.kind==='song';
+      if (item.kind==='artist') return <ChevronRight size={17} color={textSecondary}/>;
+      return <TouchableOpacity accessibilityLabel={song?t('moreOptions'):t('saveOnline')}
+        onPress={e=>{
+          e.stopPropagation();
+          remember(query);
+          if (song) onOptions(item);
+          else onSave('https://music.youtube.com/browse/'+(item.browseId || 'VL'+item.playlistId),item.title);
+        }} style={[styles.dlMiniBtn,{borderColor:borderCol,backgroundColor:cardBg}]}>
+        {song?<MoreVertical color={textPrimary} size={18}/>:<Plus color={textPrimary} size={19}/>}
+      </TouchableOpacity>;
+    };
 
     const renderSongRow = (item: YtmExploreItem, contextList: YtmExploreItem[], keyStr: string) => {
       const isActive = !!item.videoId && item.videoId === currentOnlineVideoId;
@@ -312,36 +379,22 @@ export const ExploreView: React.FC<ExploreViewProps> = React.memo(
             </Text>
           </View>
 
-          {item.kind === 'song' && item.videoId ? (
-            <TouchableOpacity
-              disabled={alreadyDownloaded}
-              onPress={(e) => {
-                e.stopPropagation();
-                if (!alreadyDownloaded) onDownloadOnlineTrack(item);
-              }}
-              style={[
-                styles.dlMiniBtn,
-                {
-                  backgroundColor: alreadyDownloaded
-                    ? 'rgba(255,255,255,0.03)'
-                    : cardBg,
-                  borderColor: borderCol,
-                  opacity: alreadyDownloaded ? 0.3 : 1,
-                },
-              ]}
-            >
-              <Download size={15} color={alreadyDownloaded ? textSecondary : textPrimary} />
-            </TouchableOpacity>
-          ) : (
-            <ChevronRight size={18} color={textSecondary} />
-          )}
+          {alreadyDownloaded && <Check size={14} color="#68dba6"/>}
+          {actions(item)}
         </TouchableOpacity>
       );
     };
 
     // ---- Inline Online Collection Detail (Album / Playlist / Artist) ----
     if (activeCollection) {
+      const isArtistPage = activeCollection.browseId.startsWith('UC');
       const songTracks = activeCollection.tracks.filter((t) => t.kind === 'song' && t.videoId);
+      const displayedSongs =
+        isArtistPage && !showAllArtistSongs ? songTracks.slice(0, 5) : songTracks;
+      const artistAlbums = activeCollection.albums || [];
+      const artistSingles = activeCollection.singles || [];
+      const readyOffline = songTracks.length>0 && songTracks.every(isItemDownloaded);
+      const busy = jobs.includes(activeCollection.title);
       return (
         <View style={{ flex: 1 }}>
           <View style={styles.colTopBar}>
@@ -358,7 +411,7 @@ export const ExploreView: React.FC<ExploreViewProps> = React.memo(
           </View>
 
           <FlatList
-            data={songTracks}
+            data={displayedSongs}
             keyExtractor={(item, idx) => `${item.videoId || item.title}_${idx}`}
             showsVerticalScrollIndicator={false}
             contentContainerStyle={{ paddingHorizontal: 18, paddingBottom: 120 }}
@@ -367,11 +420,24 @@ export const ExploreView: React.FC<ExploreViewProps> = React.memo(
                 {activeCollection.thumbnailUrl ? (
                   <Image
                     source={{ uri: activeCollection.thumbnailUrl }}
-                    style={styles.colHeroCover}
+                    style={[
+                      styles.colHeroCover,
+                      isArtistPage && { borderRadius: 95 },
+                    ]}
                   />
                 ) : (
-                  <View style={[styles.colHeroCover, styles.fallback]}>
-                    <Music size={54} color="rgba(255,255,255,0.3)" />
+                  <View
+                    style={[
+                      styles.colHeroCover,
+                      styles.fallback,
+                      isArtistPage && { borderRadius: 95 },
+                    ]}
+                  >
+                    {isArtistPage ? (
+                      <User size={54} color="rgba(255,255,255,0.3)" />
+                    ) : (
+                      <Music size={54} color="rgba(255,255,255,0.3)" />
+                    )}
                   </View>
                 )}
                 <Text style={[styles.colHeroTitle, { color: textPrimary }]}>
@@ -383,49 +449,206 @@ export const ExploreView: React.FC<ExploreViewProps> = React.memo(
                   </Text>
                 )}
 
-                <View style={styles.colActions}>
-                  <TouchableOpacity
-                    disabled={songTracks.length === 0}
-                    onPress={() => {
-                      if (songTracks.length > 0) onPlayOnlineTrack(songTracks[0], songTracks);
-                    }}
-                    style={[
-                      styles.colPrimaryBtn,
-                      { backgroundColor: accentColor, opacity: songTracks.length === 0 ? 0.5 : 1 },
-                    ]}
-                  >
-                    {loadingVideoId && songTracks.some((t) => t.videoId === loadingVideoId) ? (
-                      <ActivityIndicator size="small" color="#ffffff" />
-                    ) : (
-                      <Play size={16} color="#ffffff" fill="#ffffff" />
-                    )}
-                    <Text style={styles.colPrimaryBtnText}>{t('playOnline')}</Text>
-                  </TouchableOpacity>
+                {/* Harmonious One UI Dark Frosted Hero Actions: [+ Save] [Crisp White Play] [Download / Offline] */}
+                <View style={styles.colHeroActionsRow}>
+                  {!isArtistPage && songTracks.length > 0 && (
+                    <View style={styles.colHeroActionSlot}>
+                      <TouchableOpacity
+                        activeOpacity={0.8}
+                        delayPressIn={0}
+                        accessibilityLabel={t('saveOnline')}
+                        onPress={() =>
+                          onSave(
+                            activeCollection.sourceUrl ||
+                              'https://music.youtube.com/browse/' + activeCollection.browseId,
+                            activeCollection.title,
+                            undefined,
+                            activeCollection
+                          )
+                        }
+                        style={[
+                          styles.colHeroSideCircle,
+                          { backgroundColor: cardBg, borderColor: 'rgba(255,255,255,0.14)' },
+                        ]}
+                      >
+                        <Plus size={20} color={textPrimary} />
+                      </TouchableOpacity>
+                      <Text numberOfLines={1} style={[styles.colHeroActionLabel, { color: textSecondary }]}>
+                        {t('saveShort')}
+                      </Text>
+                    </View>
+                  )}
 
-                  {!!activeCollection.sourceUrl && (
+                  <View style={styles.colHeroActionSlot}>
                     <TouchableOpacity
-                      onPress={() =>
-                        onDownloadOnlineCollection(
-                          activeCollection.sourceUrl!,
-                          activeCollection.title
-                        )
-                      }
+                      activeOpacity={0.86}
+                      delayPressIn={0}
+                      disabled={songTracks.length === 0}
+                      accessibilityLabel={t('playOnline')}
+                      onPress={() => {
+                        if (songTracks.length > 0) onPlayOnlineTrack(songTracks[0], songTracks);
+                      }}
                       style={[
-                        styles.colSecondaryBtn,
-                        {
-                          backgroundColor: cardBg,
-                          borderColor: borderCol,
-                        },
+                        styles.colHeroPlayCircle,
+                        { opacity: songTracks.length === 0 ? 0.45 : 1 },
                       ]}
                     >
-                      <Download size={16} color={textPrimary} />
-                      <Text style={[styles.colSecondaryBtnText, { color: textPrimary }]}>
-                        {isDownloading ? t('inQueueShort') : t('downloadAll')}
-                      </Text>
+                      {loadingVideoId && songTracks.some((t) => t.videoId === loadingVideoId) ? (
+                        <ActivityIndicator size="small" color="#0e0f13" />
+                      ) : (
+                        <Play
+                          size={24}
+                          color="#0e0f13"
+                          fill="#0e0f13"
+                          style={{ transform: [{ translateX: 1.5 }] }}
+                        />
+                      )}
                     </TouchableOpacity>
+                    <Text numberOfLines={1} style={[styles.colHeroActionLabel, { color: textPrimary }]}>
+                      {t('playShort')}
+                    </Text>
+                  </View>
+
+                  {!isArtistPage && songTracks.length > 0 && !readyOffline && (
+                    <View style={styles.colHeroActionSlot}>
+                      <TouchableOpacity
+                        activeOpacity={0.8}
+                        delayPressIn={0}
+                        disabled={busy}
+                        accessibilityLabel={t('offlineBtn')}
+                        onPress={() => onInstall(activeCollection)}
+                        style={[
+                          styles.colHeroSideCircle,
+                          busy
+                            ? {
+                                backgroundColor: `rgba(${ar},${ag},${ab},0.20)`,
+                                borderColor: `rgba(${ar},${ag},${ab},0.46)`,
+                              }
+                            : {
+                                backgroundColor: cardBg,
+                                borderColor: 'rgba(255,255,255,0.14)',
+                              },
+                        ]}
+                      >
+                        {busy ? (
+                          <Text style={{ color: '#ffffff', fontSize: 11.5, fontWeight: '800' }}>
+                            {jobs[0] === activeCollection.title ? `${downloadPct}%` : '…'}
+                          </Text>
+                        ) : (
+                          <Download size={19} color={textPrimary} />
+                        )}
+                      </TouchableOpacity>
+                      <Text numberOfLines={1} style={[styles.colHeroActionLabel, { color: textSecondary }]}>
+                        {busy
+                          ? jobs[0] === activeCollection.title
+                            ? `${downloadPct}%`
+                            : t('inQueueShort')
+                          : t('downloadShort')}
+                      </Text>
+                    </View>
                   )}
                 </View>
+
+                {isArtistPage && songTracks.length > 0 && (
+                  <View style={styles.artistSectionHeader}>
+                    <Text style={[styles.sectionTitle, { color: textPrimary, marginBottom: 0 }]}>
+                      {t('artistTop5')}
+                    </Text>
+                    {songTracks.length > 5 && (
+                      <TouchableOpacity
+                        activeOpacity={0.76}
+                        onPress={() => setShowAllArtistSongs((prev) => !prev)}
+                        style={[styles.artistMorePill, { backgroundColor: cardBg, borderColor: borderCol }]}
+                      >
+                        <Text style={{ color: textPrimary, fontSize: 12, fontWeight: '700' }}>
+                          {showAllArtistSongs ? t('close') : t('homeSeeAll')}
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                )}
               </View>
+            }
+            ListFooterComponent={
+              isArtistPage && (artistAlbums.length > 0 || artistSingles.length > 0) ? (
+                <View style={{ gap: 22, marginTop: 22 }}>
+                  {artistAlbums.length > 0 && (
+                    <View>
+                      <Text style={[styles.sectionTitle, { color: textPrimary }]}>
+                        {t('albumsHeading')}
+                      </Text>
+                      <ScrollView
+                        horizontal
+                        showsHorizontalScrollIndicator={false}
+                        contentContainerStyle={{ gap: 12, paddingRight: 6 }}
+                      >
+                        {artistAlbums.map((item, idx) => (
+                          <TouchableOpacity
+                            key={`aa_${item.browseId || idx}`}
+                            activeOpacity={0.84}
+                            onPress={() => openCollection(item)}
+                            style={[styles.card, { backgroundColor: cardBg, borderColor: borderCol }]}
+                          >
+                            {item.thumbnailUrl ? (
+                              <Image source={{ uri: item.thumbnailUrl }} style={styles.cardImg} />
+                            ) : (
+                              <View style={[styles.cardImg, styles.fallback]}>
+                                <Music size={34} color="rgba(255,255,255,0.28)" />
+                              </View>
+                            )}
+                            <View style={styles.cardFooter}>
+                              <Text numberOfLines={1} style={[styles.cardTitle, { color: textPrimary }]}>
+                                {item.title}
+                              </Text>
+                              <Text numberOfLines={1} style={[styles.cardSub, { color: textSecondary }]}>
+                                {item.subtitle || item.artist}
+                              </Text>
+                            </View>
+                          </TouchableOpacity>
+                        ))}
+                      </ScrollView>
+                    </View>
+                  )}
+
+                  {artistSingles.length > 0 && (
+                    <View>
+                      <Text style={[styles.sectionTitle, { color: textPrimary }]}>
+                        {t('singlesAndEpsHeading')}
+                      </Text>
+                      <ScrollView
+                        horizontal
+                        showsHorizontalScrollIndicator={false}
+                        contentContainerStyle={{ gap: 12, paddingRight: 6 }}
+                      >
+                        {artistSingles.map((item, idx) => (
+                          <TouchableOpacity
+                            key={`as_${item.browseId || idx}`}
+                            activeOpacity={0.84}
+                            onPress={() => openCollection(item)}
+                            style={[styles.card, { backgroundColor: cardBg, borderColor: borderCol }]}
+                          >
+                            {item.thumbnailUrl ? (
+                              <Image source={{ uri: item.thumbnailUrl }} style={styles.cardImg} />
+                            ) : (
+                              <View style={[styles.cardImg, styles.fallback]}>
+                                <Music size={34} color="rgba(255,255,255,0.28)" />
+                              </View>
+                            )}
+                            <View style={styles.cardFooter}>
+                              <Text numberOfLines={1} style={[styles.cardTitle, { color: textPrimary }]}>
+                                {item.title}
+                              </Text>
+                              <Text numberOfLines={1} style={[styles.cardSub, { color: textSecondary }]}>
+                                {item.subtitle || item.artist}
+                              </Text>
+                            </View>
+                          </TouchableOpacity>
+                        ))}
+                      </ScrollView>
+                    </View>
+                  )}
+                </View>
+              ) : undefined
             }
             ListEmptyComponent={
               collectionLoading ? (
@@ -451,13 +674,16 @@ export const ExploreView: React.FC<ExploreViewProps> = React.memo(
       );
     }
 
-    // ---- Main Explore Feed & Live Search ----
+    // ---- Main Unified Home Feed (Playlists on top + Explore recommendations below) & Live Search ----
     const hasQuery = query.trim().length > 0;
+    const isOfflineHome = homeTried && !homeLoading && homeSections.length === 0;
+    const hasOnlineRecommendations = homeSections.length > 0;
 
     return (
       <ScrollView
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
+        nestedScrollEnabled
         contentContainerStyle={{
           paddingHorizontal: 18,
           paddingTop: headerComponent ? 0 : 12,
@@ -472,7 +698,7 @@ export const ExploreView: React.FC<ExploreViewProps> = React.memo(
           <TextInput
             value={query}
             onChangeText={setQuery}
-            onSubmitEditing={() => runSearch(query, filter)}
+            onSubmitEditing={() => {remember(query);runSearch(query,filter);}}
             returnKeyType="search"
             placeholder={t('exploreSearchPlaceholder')}
             placeholderTextColor={textSecondary}
@@ -484,6 +710,13 @@ export const ExploreView: React.FC<ExploreViewProps> = React.memo(
             </TouchableOpacity>
           )}
         </View>
+
+        {/* User's Playlists at the top of Home (shows all saved playlists when offline, compact top grid when online) */}
+        {!hasQuery && renderPlaylistsSection && (
+          <View style={{ marginTop: 14 }}>
+            {renderPlaylistsSection(isOfflineHome)}
+          </View>
+        )}
 
         {/* Filter Chips */}
         {hasQuery && (
@@ -571,35 +804,76 @@ export const ExploreView: React.FC<ExploreViewProps> = React.memo(
               })}
             </View>
           )
-        ) : homeLoading && homeSections.length === 0 ? (
-          <View style={styles.centerBox}>
-            <ActivityIndicator size="large" color={accentColor} />
-            <Text style={[styles.centerSub, { color: textSecondary }]}>
-              {t('exploreLoadingHome')}
-            </Text>
-          </View>
-        ) : homeSections.length === 0 ? (
-          <View style={styles.centerBox}>
-            <Compass size={40} color={textSecondary} />
-            <Text style={[styles.centerTitle, { color: textPrimary }]}>
-              {t('exploreOfflineTitle')}
-            </Text>
-            <Text style={[styles.centerSub, { color: textSecondary }]}>
-              {t('exploreOfflineSub')}
-            </Text>
-            <TouchableOpacity
-              onPress={() => loadHome(true)}
-              style={[styles.retryBtn, { backgroundColor: accentColor }]}
-            >
-              <RefreshCw size={15} color="#ffffff" />
-              <Text style={{ color: '#ffffff', fontWeight: '800', fontSize: 13 }}>
-                {t('tryAgain')}
+        ) : homeLoading && !hasOnlineRecommendations ? (
+          renderPlaylistsSection ? (
+            <View style={{ alignItems: 'center', paddingVertical: 20 }}>
+              <ActivityIndicator size="small" color={textSecondary} />
+            </View>
+          ) : (
+            <View style={styles.centerBox}>
+              <ActivityIndicator size="large" color={accentColor} />
+              <Text style={[styles.centerSub, { color: textSecondary }]}>
+                {t('exploreLoadingHome')}
               </Text>
-            </TouchableOpacity>
-          </View>
+            </View>
+          )
+        ) : !hasOnlineRecommendations ? (
+          renderPlaylistsSection ? null : (
+            <View style={styles.centerBox}>
+              <Compass size={40} color={textSecondary} />
+              <Text style={[styles.centerTitle, { color: textPrimary }]}>
+                {t('exploreOfflineTitle')}
+              </Text>
+              <Text style={[styles.centerSub, { color: textSecondary }]}>
+                {t('exploreOfflineSub')}
+              </Text>
+              <TouchableOpacity
+                onPress={() => loadHome(true)}
+                style={[styles.retryBtn, { backgroundColor: accentColor }]}
+              >
+                <RefreshCw size={15} color="#ffffff" />
+                <Text style={{ color: '#ffffff', fontWeight: '800', fontSize: 13 }}>
+                  {t('tryAgain')}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          )
         ) : (
-          <View style={{ gap: 22, marginTop: 14 }}>
-            {homeSections.map((sec, sIdx) => {
+          <View style={{ gap: 22, marginTop: 22 }}>
+            {[recent, [...new Set([...recommendations.map(i=>i.artist), 'Pop','Rock','Hip hop','Jazz','Indie'])].filter(Boolean).slice(0,8)].map((values,i)=>
+              values.length>0 && <View key={`chips_${i}`}>
+                <Text style={[styles.sectionTitle,{color:textPrimary}]}>{i?t('quickSearch'):t('recentSearches')}</Text>
+                <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} contentContainerStyle={{gap:8}}>
+                  {values.map(value=><TouchableOpacity key={value} onPress={()=>{setQuery(value);remember(value);}}
+                    style={{paddingHorizontal:14,paddingVertical:9,backgroundColor:cardBg,borderRadius:22,borderWidth:1,borderColor:borderCol}}>
+                    <Text numberOfLines={1} style={{color:textPrimary,maxWidth:180}}>{value}</Text>
+                  </TouchableOpacity>)}
+                </ScrollView>
+              </View>
+            )}
+            {!!recommendations.length && (
+              <View>
+                <Text style={[styles.sectionTitle,{color:textPrimary}]}>{t('homeRecommendedForYou')}</Text>
+                {recommendations
+                  .slice(0, 12)
+                  .map((item, idx) =>
+                    renderSongRow(
+                      item,
+                      recommendations.filter((x) => x.kind === 'song' && x.videoId),
+                      `rec_${item.browseId || item.videoId || item.title}_${idx}`
+                    )
+                  )}
+              </View>
+            )}
+            {homeSections
+              .filter((sec) => {
+                // Avoid dumping random/generic unrelated hits when we have personalized artist recommendations
+                if (recommendations.length >= 4) {
+                  return !/em alta no brasil|top brasil|global|chart|trending/i.test(sec.title);
+                }
+                return true;
+              })
+              .map((sec, sIdx) => {
               const songsInSec = sec.items.filter((x) => x.kind === 'song' && x.videoId);
               return (
                 <View key={`sec_${sIdx}_${sec.title}`}>
@@ -636,6 +910,7 @@ export const ExploreView: React.FC<ExploreViewProps> = React.memo(
                               <Music size={34} color="rgba(255,255,255,0.28)" />
                             </View>
                           )}
+                          <View style={{position:'absolute',right:6,top:6,borderRadius:22,backgroundColor:'#101016cc'}}>{actions(item)}</View>
                           <View style={styles.cardFooter}>
                             <Text numberOfLines={1} style={[styles.cardTitle, { color: textPrimary }]}>
                               {item.title}
@@ -841,35 +1116,53 @@ const styles = StyleSheet.create({
     marginTop: 4,
     textAlign: 'center',
   },
-  colActions: {
-    flexDirection: 'row',
-    gap: 10,
-    marginTop: 16,
-  },
-  colPrimaryBtn: {
+  colHeroActionsRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 20,
-    paddingVertical: 12,
-    borderRadius: 16,
+    justifyContent: 'center',
+    gap: 24,
+    marginTop: 18,
   },
-  colPrimaryBtnText: {
-    color: '#ffffff',
-    fontSize: 14,
-    fontWeight: '800',
+  colHeroActionSlot: {
+    alignItems: 'center',
+    minWidth: 64,
+    gap: 6,
   },
-  colSecondaryBtn: {
+  colHeroPlayCircle: {
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    backgroundColor: '#ffffff',
+    alignItems: 'center',
+    justifyContent: 'center',
+    elevation: 6,
+  },
+  colHeroSideCircle: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  colHeroActionLabel: {
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  artistSectionHeader: {
+    width: '100%',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 18,
-    paddingVertical: 12,
+    justifyContent: 'space-between',
+    marginTop: 24,
+    marginBottom: 4,
+  },
+  artistMorePill: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
     borderRadius: 16,
     borderWidth: 1,
   },
-  colSecondaryBtnText: {
-    fontSize: 14,
-    fontWeight: '800',
-  },
 });
+
+ExploreView.displayName = 'ExploreView';

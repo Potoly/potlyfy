@@ -43,6 +43,9 @@ function withYtmDownloader(config) {
   config = withAppBuildGradle(config, (cfg) => {
     let contents = cfg.modResults.contents;
 
+    if (!contents.includes('com.google.android.gms:play-services-auth')) {
+      contents = contents.replace('dependencies {', 'dependencies {\n    implementation("com.google.android.gms:play-services-auth:22.0.0")');
+    }
     if (!contents.includes('io.github.junkfood02.youtubedl-android:library')) {
       const depsAnchor = 'dependencies {';
       const idx = contents.indexOf(depsAnchor);
@@ -100,12 +103,7 @@ function withYtmDownloader(config) {
         'app'
       );
       fs.mkdirSync(destDir, { recursive: true });
-      for (const file of [
-        'YtmDownloaderModule.kt',
-        'YtmDownloaderPackage.kt',
-        'OneUiWaveBarView.kt',
-        'OneUiWaveBarManager.kt',
-      ]) {
+      for (const file of fs.readdirSync(srcDir).filter(name => name.endsWith(".kt"))) {
         fs.copyFileSync(path.join(srcDir, file), path.join(destDir, file));
       }
       return cfg;

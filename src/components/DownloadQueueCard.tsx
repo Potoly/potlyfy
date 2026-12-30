@@ -311,3 +311,5 @@ const styles = StyleSheet.create({
     padding: 4,
   },
 });
+
+DownloadQueueCard.displayName = 'DownloadQueueCard';

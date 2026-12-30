@@ -1,6 +1,6 @@
+import { isCollection } from '../utils/online';
 import React, { useCallback, useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
   FlatList,
   Image,
   StyleSheet,
@@ -80,7 +80,6 @@ export const AddSongsModal: React.FC<AddSongsModalProps> = React.memo(
     targetAlbum,
     allLibraryTracks,
     accentRgb,
-    lightTheme,
     isDownloading,
     downloadProgress,
     onClose,
@@ -154,7 +153,7 @@ export const AddSongsModal: React.FC<AddSongsModalProps> = React.memo(
 
     const handleDownload = async () => {
       const clean = urlInput.trim();
-      if (!clean || isDownloading) return;
+      if (!clean || (isDownloading && !isCollection(clean))) return;
       setStatusMsg('');
       setStatusIsError(false);
       const isPlaylistLink =
@@ -223,7 +222,7 @@ export const AddSongsModal: React.FC<AddSongsModalProps> = React.memo(
         {tab === 'link' ? (
           <View style={styles.linkPane}>
             <Text style={[styles.helpText, { color: textSecondary }]}>
-              {t('addSongHelpText')}
+              {t('onlineHelp')}
             </Text>
 
             <TextInput
@@ -252,7 +251,7 @@ export const AddSongsModal: React.FC<AddSongsModalProps> = React.memo(
             >
               <Download size={18} color="#ffffff" />
               <Text style={styles.downloadBtnText}>
-                {isDownloading ? t('addToDownloadQueue') : t('downloadAndAddToPlaylist')}
+                {isCollection(urlInput.trim()) ? t('saveOnline') : isDownloading ? t('addToDownloadQueue') : t('downloadAndAddToPlaylist')}
               </Text>
             </TouchableOpacity>
 
@@ -453,3 +452,6 @@ const styles = StyleSheet.create({
   libArtist: { fontSize: 12, marginTop: 2 },
   addChip: { fontSize: 12.5, fontWeight: '800' },
 });
+
+LibraryTrackRow.displayName = 'LibraryTrackRow';
+AddSongsModal.displayName = 'AddSongsModal';

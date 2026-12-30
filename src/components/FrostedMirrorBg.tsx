@@ -1,6 +1,7 @@
 import React from 'react';
-import { Platform, requireNativeComponent, StyleSheet, UIManager, View, type ViewProps } from 'react-native';
+import { StyleSheet, View, type ViewProps } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
+import { getNativeAndroidView } from '../native/getNativeAndroidView';
 
 interface NativeAmbientBgProps extends ViewProps {
   mirrorColor: string;
@@ -9,12 +10,7 @@ interface NativeAmbientBgProps extends ViewProps {
   lightTheme: boolean;
 }
 
-const hasNativeAmbient =
-  Platform.OS === 'android' && !!UIManager.getViewManagerConfig?.('OneUiAmbientBg');
-
-const NativeOneUiAmbientBg = hasNativeAmbient
-  ? requireNativeComponent<NativeAmbientBgProps>('OneUiAmbientBg')
-  : null;
+const NativeOneUiAmbientBg = getNativeAndroidView<NativeAmbientBgProps>('OneUiAmbientBg');
 
 interface FrostedMirrorBgProps {
   coverUri?: string;
@@ -77,3 +73,5 @@ export const FrostedMirrorBg: React.FC<FrostedMirrorBgProps> = React.memo(
     );
   }
 );
+
+FrostedMirrorBg.displayName = 'FrostedMirrorBg';

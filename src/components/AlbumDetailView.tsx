@@ -14,6 +14,7 @@ import {
   View,
 } from 'react-native';
 import {
+  Cloud, Download, CircleCheck,
   ArrowLeft,
   Check,
   ChevronLeft,
@@ -51,6 +52,8 @@ function formatTotalDuration(totalSec: number): string {
 
 interface AlbumDetailViewProps {
   album: Album;
+  onInstall: (song?: Track)=>void;
+  progress?: number;
   allAlbums: Album[];
   currentTrackId: string | null;
   isThisAlbumActive: boolean;
@@ -85,7 +88,7 @@ interface AlbumDetailViewProps {
 }
 
 export const AlbumDetailView: React.FC<AlbumDetailViewProps> = React.memo(({
-  album,
+  album, onInstall, progress,
   allAlbums,
   currentTrackId,
   isThisAlbumActive,
@@ -212,7 +215,7 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = React.memo(({
 
   const indexedTracks = useMemo(() => {
     const q = searchOpen ? albumQuery.trim().toLowerCase() : '';
-    const out: Array<{ track: Track; origIndex: number }> = [];
+    const out: { track: Track; origIndex: number }[] = [];
     album.tracks.forEach((tr, origIndex) => {
       if (!q || tr.title.toLowerCase().includes(q) || tr.artist.toLowerCase().includes(q)) {
         out.push({ track: tr, origIndex });
@@ -321,6 +324,7 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = React.memo(({
   const cardBg = 'rgba(255,255,255,0.06)';
   const borderCol = 'rgba(255,255,255,0.09)';
 
+  const readyOffline = album.tracks.length>0 && album.tracks.every(song=>!song.isOnline);
   const lastTrack = album.lastTrackId
     ? album.tracks.find((t) => t.id === album.lastTrackId && !t.disabled)
     : null;
@@ -615,6 +619,38 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = React.memo(({
               </TouchableOpacity>
             </View>
 
+            {!readyOffline && album.tracks.some((tr) => tr.isOnline) && (
+              <TouchableOpacity
+                disabled={progress != null}
+                onPress={() => onInstall()}
+                style={{
+                  alignSelf: 'center',
+                  borderRadius: 99,
+                  paddingHorizontal: 16,
+                  paddingVertical: 8,
+                  marginTop: 12,
+                  marginBottom: 4,
+                  gap: 7,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  backgroundColor: cardBg,
+                  borderColor: 'rgba(255,255,255,0.14)',
+                  borderWidth: 1,
+                }}
+              >
+                <Download size={15} color={textPrimary} />
+                <Text
+                  style={{
+                    fontSize: 12.5,
+                    fontWeight: '700',
+                    color: textPrimary,
+                  }}
+                >
+                  {progress != null ? `${progress}%` : t('offlineBtn')}
+                </Text>
+              </TouchableOpacity>
+            )}
+
             {/* Resume Playlist Card */}
             {lastTrack && (
               <View style={[styles.resumeCard, { backgroundColor: cardBg, borderColor: borderCol }]}>
@@ -697,6 +733,7 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = React.memo(({
                 </Text>
               </View>
 
+              {item.isOnline ? <Cloud size={15} color={textSecondary}/> : <CircleCheck size={14} color="#68dba6"/>}
               {selectMode ? (
                 <TouchableOpacity
                   delayPressIn={0}
@@ -850,7 +887,10 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = React.memo(({
           </ScrollView>
         ) : (
           <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 16 }}>
-            {onToggleLikeTrack && menuTrack && (
+            {menuTrack?.isOnline && <TouchableOpacity style={styles.sheetItem} onPress={()=>{onInstall(menuTrack);setMenuTrack(null);}}>
+              <Download size={18} color={textPrimary}/><Text style={[styles.sheetItemText,{color:textPrimary}]}>{t('offlineBtn')}</Text>
+            </TouchableOpacity>}
+            {onToggleLikeTrack && menuTrack && !menuTrack.isOnline && (
               <TouchableOpacity
                 style={styles.sheetItem}
                 onPress={() => {
@@ -953,7 +993,7 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = React.memo(({
               </Text>
             </TouchableOpacity>
 
-            {onDeleteTrackFile && (
+            {onDeleteTrackFile && !menuTrack?.isOnline && (
               <TouchableOpacity
                 style={styles.sheetItem}
                 onPress={() => {
@@ -1155,24 +1195,6 @@ const styles = StyleSheet.create({
   trackTitle: { fontSize: 14.5, fontWeight: '700' },
   trackArtist: { fontSize: 12, fontWeight: '500', marginTop: 2 },
   moreBtn: { padding: 8 },
-  editActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  togglePill: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 99,
-    borderWidth: 1,
-  },
-  togglePillText: { fontSize: 12, fontWeight: '700' },
-  removeCircle: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    backgroundColor: 'rgba(255,107,107,0.14)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,107,107,0.32)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   emptyBox: { alignItems: 'center', paddingVertical: 32, paddingHorizontal: 20 },
   emptyTitle: { fontSize: 16, fontWeight: '800' },
   emptySub: { fontSize: 13, textAlign: 'center', marginTop: 6, lineHeight: 19 },
@@ -1205,3 +1227,5 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
 });
+
+AlbumDetailView.displayName = 'AlbumDetailView';

@@ -11,7 +11,8 @@ data class SpotifyTrackInfo(
     val title: String,
     val artist: String,
     val durationMs: Long,
-    val coverUrl: String
+    val coverUrl: String,
+    val videoId: String = ""
 )
 
 data class SpotifyResolvedCollection(
@@ -228,6 +229,9 @@ object SpotifyResolver {
         }
 
         Log.d(TAG, "Resolved Spotify $type '$collectionTitle' with ${tracks.size} track(s)")
+        if (type == "playlist" && tracks.size >= 100) {
+            DiagnosticRing.add("spotify", "playlist embed returned ${tracks.size} tracks (Spotify public embed cap is 100)")
+        }
         return SpotifyResolvedCollection(
             type = type,
             title = collectionTitle,

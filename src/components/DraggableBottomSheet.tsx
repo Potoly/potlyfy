@@ -315,3 +315,5 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
   },
 });
+
+DraggableBottomSheet.displayName = 'DraggableBottomSheet';

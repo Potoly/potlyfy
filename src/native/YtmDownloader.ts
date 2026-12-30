@@ -50,15 +50,15 @@ interface NativeYtmDownloaderSpec {
   }>;
   fetchPcLibrary(serverUrl: string): Promise<PcPlaylistSummary[]>;
   syncFromPc(serverUrl: string, playlistName: string): Promise<PcSyncResult>;
-  scanLocalLibraryFast(): Promise<Array<{ folderName: string; folderPath: string; sourceUrl?: string; tracks: DownloadedTrackResult[] }>>;
-  scanLocalLibrary(): Promise<Array<{ folderName: string; folderPath: string; sourceUrl?: string; tracks: DownloadedTrackResult[] }>>;
+  scanLocalLibraryFast(): Promise<{ folderName: string; folderPath: string; sourceUrl?: string; tracks: DownloadedTrackResult[] }[]>;
+  scanLocalLibrary(): Promise<{ folderName: string; folderPath: string; sourceUrl?: string; tracks: DownloadedTrackResult[] }[]>;
   scanLocalLibraryIncremental?(forceFull: boolean): Promise<{
     changed: boolean;
     scannedMs: number;
     totalFiles: number;
     cacheHits: number;
     newlyParsed: number;
-    folders: Array<{ folderName: string; folderPath: string; sourceUrl?: string; tracks: DownloadedTrackResult[] }>;
+    folders: { folderName: string; folderPath: string; sourceUrl?: string; tracks: DownloadedTrackResult[] }[];
   }>;
   getPerformanceStats?(): Promise<NativePerformanceStats>;
   clearPerformanceCaches?(): Promise<boolean>;
@@ -74,6 +74,7 @@ interface NativeYtmDownloaderSpec {
   deleteAudioFile?(audioUri: string): Promise<boolean>;
   savePlaylistSourceUrl?(folderName: string, url: string): Promise<boolean>;
   ytmSearch?(query: string, filter: string): Promise<string>;
+  ytmGetSimilarSongs?(videoId: string): Promise<string>;
   ytmGetHome?(): Promise<string>;
   ytmGetCollection?(browseId: string): Promise<string>;
   ytmGetArtistDiscography?(artistName: string): Promise<string>;
@@ -271,14 +272,14 @@ export async function syncPlaylistFromPc(
 }
 
 export async function scanOnDeviceMusicFoldersFast(): Promise<
-  Array<{ folderName: string; folderPath: string; sourceUrl?: string; tracks: DownloadedTrackResult[] }>
+  { folderName: string; folderPath: string; sourceUrl?: string; tracks: DownloadedTrackResult[] }[]
 > {
   if (!NativeMod || !NativeMod.scanLocalLibraryFast) return [];
   return NativeMod.scanLocalLibraryFast();
 }
 
 export async function scanOnDeviceMusicFolders(): Promise<
-  Array<{ folderName: string; folderPath: string; sourceUrl?: string; tracks: DownloadedTrackResult[] }>
+  { folderName: string; folderPath: string; sourceUrl?: string; tracks: DownloadedTrackResult[] }[]
 > {
   if (!NativeMod) return [];
   return NativeMod.scanLocalLibrary();
@@ -290,7 +291,7 @@ export async function scanOnDeviceMusicFoldersIncremental(forceFull = false): Pr
   totalFiles: number;
   cacheHits: number;
   newlyParsed: number;
-  folders: Array<{ folderName: string; folderPath: string; sourceUrl?: string; tracks: DownloadedTrackResult[] }>;
+  folders: { folderName: string; folderPath: string; sourceUrl?: string; tracks: DownloadedTrackResult[] }[];
 }> {
   if (!NativeMod) {
     return { changed: false, scannedMs: 0, totalFiles: 0, cacheHits: 0, newlyParsed: 0, folders: [] };
@@ -382,12 +383,12 @@ export interface AppVersionInfo {
 
 export async function getAppVersionInfo(): Promise<AppVersionInfo> {
   if (!NativeMod || !NativeMod.getAppVersionInfo) {
-    return { versionName: '1.9.0', versionCode: 28, primaryAbi: 'arm64-v8a', is64Bit: true };
+    return { versionName: '1.10.0', versionCode: 29, primaryAbi: 'arm64-v8a', is64Bit: true };
   }
   try {
     return await NativeMod.getAppVersionInfo();
   } catch {
-    return { versionName: '1.9.0', versionCode: 28, primaryAbi: 'arm64-v8a', is64Bit: true };
+    return { versionName: '1.10.0', versionCode: 29, primaryAbi: 'arm64-v8a', is64Bit: true };
   }
 }
 
@@ -526,6 +527,17 @@ export async function ytmSearch(
   }
 }
 
+export async function ytmGetSimilarSongs(videoId: string): Promise<YtmExploreItem[]> {
+  if (!NativeMod || !NativeMod.ytmGetSimilarSongs || !videoId) return [];
+  try {
+    const raw = await NativeMod.ytmGetSimilarSongs(videoId);
+    const parsed = JSON.parse(raw || '[]');
+    return Array.isArray(parsed) ? (parsed as YtmExploreItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function ytmGetHome(): Promise<YtmExploreSection[]> {
   if (!NativeMod || !NativeMod.ytmGetHome) return [];
   try {
@@ -540,7 +552,7 @@ export async function ytmGetHome(): Promise<YtmExploreSection[]> {
 export async function ytmGetCollection(browseId: string): Promise<YtmCollectionDetail | null> {
   if (!NativeMod || !NativeMod.ytmGetCollection) return null;
   try {
-    const raw = await withTimeout(NativeMod.ytmGetCollection(browseId.trim()), 15000, '');
+    const raw = await NativeMod.ytmGetCollection(browseId.trim());
     if (!raw) return null;
     return JSON.parse(raw) as YtmCollectionDetail;
   } catch {
@@ -596,3 +608,5 @@ export async function ytmPrefetchStreamUrl(videoId: string): Promise<boolean> {
     return false;
   }
 }
+
+

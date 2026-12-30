@@ -5,11 +5,9 @@ import {
   Image,
   PanResponder,
   Platform,
-  requireNativeComponent,
   StyleSheet,
   Text,
   TouchableOpacity,
-  UIManager,
   View,
   type ViewProps,
 } from 'react-native';
@@ -17,6 +15,7 @@ import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
 import { ChevronLeft, ChevronRight, Music, Pause, Play } from 'lucide-react-native';
 import { useSafeAreaInsets } from '../utils/safeArea';
+import { getNativeAndroidView } from '../native/getNativeAndroidView';
 import {
   DEFAULT_MINI_PLAYER_STYLE,
   type MiniPlayerStyleConfig,
@@ -30,14 +29,10 @@ interface NativeGlassDistortionProps extends ViewProps {
   blurAmount: number;
 }
 
-const hasNativeGlassDistortion =
-  Platform.OS === 'android' &&
-  Number(Platform.Version) >= 33 &&
-  !!UIManager.getViewManagerConfig?.('OneUiGlassDistortion');
-
-const NativeOneUiGlassDistortion = hasNativeGlassDistortion
-  ? requireNativeComponent<NativeGlassDistortionProps>('OneUiGlassDistortion')
-  : null;
+const NativeOneUiGlassDistortion =
+  Platform.OS === 'android' && Number(Platform.Version) >= 33
+    ? getNativeAndroidView<NativeGlassDistortionProps>('OneUiGlassDistortion')
+    : null;
 
 interface MiniPlayerProps {
   track: Track | null;
@@ -235,6 +230,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = React.memo(
     const lastColorKeyRef = useRef(targetGradKey);
 
     useEffect(() => {
+      if (!blurEnabled) {colorBlend.stopAnimation();return;}
       if (targetGradKey === lastColorKeyRef.current) return;
       lastColorKeyRef.current = targetGradKey;
       const nextGrad = buildMiniGradient(
@@ -266,6 +262,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = React.memo(
         }).start();
       }
     }, [
+      blurEnabled,
       targetGradKey,
       targetAccentStr,
       accentRgb,
@@ -606,3 +603,5 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
 });
+
+MiniPlayer.displayName = 'MiniPlayer';

@@ -1,15 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import {
   DeviceEventEmitter,
-  Platform,
-  requireNativeComponent,
   StyleSheet,
   Text,
-  UIManager,
   View,
   type ViewProps,
 } from 'react-native';
 import type { AudioPlaylist } from 'expo-audio';
+import { getNativeAndroidView } from '../native/getNativeAndroidView';
 
 interface NativeWaveProps extends ViewProps {
   duration: number;
@@ -21,12 +19,7 @@ interface NativeWaveProps extends ViewProps {
   lightTheme: boolean;
 }
 
-const hasNativeWave =
-  Platform.OS === 'android' && !!UIManager.getViewManagerConfig?.('OneUiWaveBar');
-
-const NativeOneUiWaveBar = hasNativeWave
-  ? requireNativeComponent<NativeWaveProps>('OneUiWaveBar')
-  : null;
+const NativeOneUiWaveBar = getNativeAndroidView<NativeWaveProps>('OneUiWaveBar');
 
 interface LiquidWaveBarProps {
   playlist: AudioPlaylist;
@@ -179,3 +172,5 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
 });
+
+LiquidWaveBar.displayName = 'LiquidWaveBar';

@@ -1,3 +1,5 @@
+import { readLargeValue, saveLargeValue } from './largeValues';
+import { linkLocal } from '../utils/online';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   DEFAULT_SETTINGS,
@@ -8,7 +10,6 @@ import {
 } from '../types/music';
 import {
   scanOnDeviceMusicFolders,
-  scanOnDeviceMusicFoldersFast,
   scanOnDeviceMusicFoldersIncremental,
 } from '../native/YtmDownloader';
 
@@ -87,9 +88,9 @@ export async function loadPersistedState(): Promise<{
 }> {
   try {
     const [rawAlbums, rawSettings, rawLib] = await Promise.all([
-      AsyncStorage.getItem(KEY_ALBUMS),
+      readLargeValue(KEY_ALBUMS),
       AsyncStorage.getItem(KEY_SETTINGS),
-      AsyncStorage.getItem(KEY_LIBRARY_TRACKS),
+      readLargeValue(KEY_LIBRARY_TRACKS),
     ]);
     const albums: Album[] = rawAlbums ? JSON.parse(rawAlbums) : [];
     const parsedSettings = rawSettings ? JSON.parse(rawSettings) : {};
@@ -106,6 +107,7 @@ export async function loadPersistedState(): Promise<{
       const seeded: Track[] = [];
       for (const a of albums) {
         for (const t of a.tracks) {
+          if (t.isOnline) continue;
           const k = safeDecodePathKey(t.audioUri);
           if (!seen.has(k)) {
             seen.add(k);
@@ -121,20 +123,12 @@ export async function loadPersistedState(): Promise<{
   }
 }
 
-export async function saveLibraryTracks(tracks: Track[]): Promise<void> {
-  try {
-    await AsyncStorage.setItem(KEY_LIBRARY_TRACKS, JSON.stringify(tracks));
-  } catch {
-    // ignore storage errors
-  }
+export function saveLibraryTracks(tracks: Track[]): Promise<void> {
+  return saveLargeValue(KEY_LIBRARY_TRACKS, tracks.filter(track => !track.isOnline));
 }
 
-export async function saveAlbums(albums: Album[]): Promise<void> {
-  try {
-    await AsyncStorage.setItem(KEY_ALBUMS, JSON.stringify(albums));
-  } catch {
-    // ignore storage errors
-  }
+export function saveAlbums(albums: Album[]): Promise<void> {
+  return saveLargeValue(KEY_ALBUMS, albums);
 }
 
 export async function saveSettings(settings: AppSettings): Promise<void> {
@@ -314,6 +308,7 @@ function applyScannedLibraryTracks(
   }
   for (const a of existingAlbums) {
     for (const t of a.tracks) {
+      if (t.isOnline) continue;
       const k = safeDecodePathKey(t.audioUri);
       if (!byPath.has(k)) byPath.set(k, { ...t });
     }
@@ -374,14 +369,6 @@ function applyScannedLibraryTracks(
   return result;
 }
 
-export async function mergeOnDeviceLibraryFast(existingAlbums: Album[]): Promise<Album[]> {
-  const [scanned, deleted] = await Promise.all([
-    scanOnDeviceMusicFoldersFast(),
-    loadDeletedTombstones(),
-  ]);
-  return applyScannedFolders(existingAlbums, scanned, deleted);
-}
-
 /**
  * Merges on-device music folders (scanned natively from Android Music/YtmPlaylists & Music/OneUIMusic)
  * with persisted user albums (preserving custom names, pins, disabled tracks, custom covers, lastPlayedAt,
@@ -397,7 +384,7 @@ export async function mergeOnDeviceLibrary(
   ]);
   const albums = applyScannedFolders(existingAlbums, scanned, deleted);
   const libraryTracks = applyScannedLibraryTracks(existingLibrary, albums, scanned);
-  return { albums, libraryTracks };
+  return { albums: linkLocal(albums, libraryTracks), libraryTracks };
 }
 
 /**
@@ -435,7 +422,7 @@ export async function mergeOnDeviceLibraryIncremental(
   const merged = applyScannedFolders(existingAlbums, res.folders, deleted);
   const libraryTracks = applyScannedLibraryTracks(existingLibrary, merged, res.folders);
   return {
-    albums: merged,
+    albums: linkLocal(merged, libraryTracks),
     libraryTracks,
     changed: true,
     scannedMs: res.scannedMs,
@@ -448,7 +435,7 @@ export async function mergeOnDeviceLibraryIncremental(
 export async function getStorageSizeKb(): Promise<number> {
   try {
     const [a, s, d] = await Promise.all([
-      AsyncStorage.getItem(KEY_ALBUMS),
+      readLargeValue(KEY_ALBUMS),
       AsyncStorage.getItem(KEY_SETTINGS),
       AsyncStorage.getItem(KEY_DELETED),
     ]);

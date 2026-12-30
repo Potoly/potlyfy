@@ -1,3 +1,4 @@
+import { shareDiagnostics } from '../utils/diagnostics';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -159,7 +160,7 @@ const PARENT_VIEW: Record<SettingsSubView, SettingsSubView | null> = {
   diagnostics: 'main',
 };
 
-const QUEUE_OPTION_KEYS: Array<{ id: QueueMode; labelKey: 'queueReplaceAll' | 'queueReplaceSingle' | 'queueAppendEnd' | 'queuePlayNext' }> = [
+const QUEUE_OPTION_KEYS: { id: QueueMode; labelKey: 'queueReplaceAll' | 'queueReplaceSingle' | 'queueAppendEnd' | 'queuePlayNext' }[] = [
   { id: 'replace_all', labelKey: 'queueReplaceAll' },
   { id: 'replace_single', labelKey: 'queueReplaceSingle' },
   { id: 'append_end', labelKey: 'queueAppendEnd' },
@@ -169,7 +170,7 @@ const QUEUE_OPTION_KEYS: Array<{ id: QueueMode; labelKey: 'queueReplaceAll' | 'q
 const HIT_SLOP_SM = { top: 10, bottom: 10, left: 10, right: 10 };
 const PRESS_RETENTION = { top: 36, bottom: 36, left: 36, right: 36 };
 
-const MINI_PRESETS: Array<{ id: string; labelKey: 'presetDefault' | 'presetIosGlass' | 'presetCrystal' | 'presetSmoked'; style: Partial<MiniPlayerStyleConfig> }> = [
+const MINI_PRESETS: { id: string; labelKey: 'presetDefault' | 'presetIosGlass' | 'presetCrystal' | 'presetSmoked'; style: Partial<MiniPlayerStyleConfig> }[] = [
   {
     id: 'default',
     labelKey: 'presetDefault',
@@ -272,7 +273,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
     onPreviewDuplicateTrack,
     onDeleteDuplicateCopy,
     onCleanAllDuplicates,
-    appVersion = '1.9.0',
+    appVersion = '1.10.0',
     appAbiLabel = '64-bit',
     updateCheckBusy = false,
     updateStatusText = '',
@@ -350,7 +351,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
 
     const hiddenArtistEntries = Object.entries(settings.hiddenArtists || {});
     const mergedArtistEntries = Object.entries(settings.artistAliases || {});
-    const savedMiniPresets = settings.savedMiniPlayerPresets || [];
+    const savedMiniPresets = useMemo(() => settings.savedMiniPlayerPresets || [], [settings.savedMiniPlayerPresets]);
 
     const effectiveSamples = useMemo<PreviewCoverSample[]>(() => {
       if (previewSamples && previewSamples.length > 0) {
@@ -476,7 +477,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
     );
 
     const groupedHistory = useMemo(() => {
-      const groups: Array<{ key: 'dayToday' | 'dayYesterday' | 'dayOlder'; label: string; items: PlaybackHistoryEntry[] }> = [
+      const groups: { key: 'dayToday' | 'dayYesterday' | 'dayOlder'; label: string; items: PlaybackHistoryEntry[] }[] = [
         { key: 'dayToday', label: t('dayToday'), items: [] },
         { key: 'dayYesterday', label: t('dayYesterday'), items: [] },
         { key: 'dayOlder', label: t('dayOlder'), items: [] },
@@ -1634,6 +1635,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                     trackColor={{ false: 'rgba(140,145,160,0.34)', true: accentColor }}
                   />
                 </View>
+
+                <View style={[styles.itemRow, { borderTopWidth: 1, borderTopColor: borderCol }]}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.itemTitle, { color: textPrimary }]}>
+                      {t('lyricsFollowTimeLabel')}
+                    </Text>
+                    <Text style={[styles.itemSub, { color: textSecondary }]}>
+                      {t('lyricsFollowTimeSub')}
+                    </Text>
+                  </View>
+                  <Switch
+                    value={settings.lyricsFollowTime !== false}
+                    onValueChange={(v) => onUpdateSettings({ lyricsFollowTime: v })}
+                    thumbColor="#ffffff"
+                    trackColor={{ false: 'rgba(140,145,160,0.34)', true: accentColor }}
+                  />
+                </View>
               </View>
 
               <Text style={[styles.secLabel, { color: textSecondary }]}>{t('queueSec')}</Text>
@@ -2491,6 +2509,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                   />
                 </View>
 
+                <TouchableOpacity style={styles.itemRow} onPress={() => shareDiagnostics().catch(() => Alert.alert(t('logError')))}>
+                  <Text style={[styles.itemTitle, { color: accentColor }]}>{t('shareLogs')}</Text>
+                </TouchableOpacity>
                 <TouchableOpacity
                   disabled={diagLoading}
                   onPress={refreshDiagnostics}
@@ -2564,7 +2585,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(
                     ['colors', t('diagCatColors')],
                     ['shuffle', t('diagCatShuffle')],
                     ['artists', t('diagCatArtists')],
-                  ] as Array<[PerfCategory, string]>
+                  ] as [PerfCategory, string][]
                 ).map(([cat, label], idx) => {
                   const st = perfSnap.summaries[cat];
                   return (
@@ -2998,3 +3019,5 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
 });
+
+SettingsModal.displayName = 'SettingsModal';

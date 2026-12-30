@@ -77,6 +77,7 @@ object PotlyfyDownloadBus {
     @Volatile
     var queuedJobs: List<QueueJobSummary> = emptyList()
 
+    val payloads = ConcurrentHashMap<String, String>()
     val pendingCompletions = ConcurrentHashMap<String, (Result<Map<String, Any>>) -> Unit>()
 
     fun emitQueue(active: QueueJobSummary?, pending: List<QueueJobSummary>) {
@@ -100,6 +101,7 @@ object PotlyfyDownloadBus {
     }
 
     fun emitFinished(jobId: String, ok: Boolean, message: String, count: Int) {
+        DiagnosticRing.add("download", "finished ok=$ok count=$count")
         if (queuedJobs.isEmpty()) {
             isRunning = false
             isPaused = false
@@ -216,6 +218,10 @@ class PotlyfyDownloadService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action ?: return START_NOT_STICKY
+        if ((action == ACTION_TOGGLE_PAUSE || action == ACTION_CANCEL_JOB) && !isProcessingQueue.get() && queue.isEmpty()) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
 
         if (action == ACTION_CANCEL_ALL) {
             cancelAllActive()
@@ -237,7 +243,7 @@ class PotlyfyDownloadService : Service() {
         if (!isProcessingQueue.get()) {
             startForegroundSafe("Preparando download...", 0, true)
         }
-        acquireLocks()
+        if (!pauseRequested.get()) acquireLocks()
         cancelRequested.set(false)
         if (!isProcessingQueue.get()) {
             pauseRequested.set(false)
@@ -251,7 +257,7 @@ class PotlyfyDownloadService : Service() {
                 val folder = intent.getStringExtra(EXTRA_FOLDER) ?: "Downloads"
                 val single = intent.getBooleanExtra(EXTRA_SINGLE, false)
                 val fmt = intent.getStringExtra(EXTRA_FORMAT) ?: "m4a"
-                val existingJson = intent.getStringExtra(EXTRA_EXISTING_TRACKS) ?: ""
+                val existingJson = PotlyfyDownloadBus.payloads.remove(jobId) ?: ""
                 if (url.isNotBlank()) {
                     queue.add(DownloadTask.UrlTask(jobId, url, folder, single, fmt, existingJson))
                 }
@@ -304,7 +310,7 @@ class PotlyfyDownloadService : Service() {
     }
 
     override fun onDestroy() {
-        cancelAllActive()
+        if (currentActiveTask != null || queue.isNotEmpty()) cancelAllActive()
         releaseLocks()
         try {
             queueRunner.shutdownNow()
@@ -315,6 +321,7 @@ class PotlyfyDownloadService : Service() {
     private fun togglePause() {
         val nowPaused = !pauseRequested.get()
         pauseRequested.set(nowPaused)
+        if (nowPaused) releaseLocks() else if (isProcessingQueue.get()) acquireLocks()
         synchronized(pauseLock) {
             if (!nowPaused) {
                 pauseLock.notifyAll()
@@ -331,7 +338,7 @@ class PotlyfyDownloadService : Service() {
         synchronized(pauseLock) {
             while (pauseRequested.get() && !cancelRequested.get()) {
                 try {
-                    pauseLock.wait(500L)
+                    pauseLock.wait()
                 } catch (_: InterruptedException) {
                     break
                 }
@@ -460,10 +467,29 @@ class PotlyfyDownloadService : Service() {
         return dirs
     }
 
-    private fun getCoversDir(): File {
-        val dir = File(getMusicRoot(), ".covers")
-        if (!dir.exists()) dir.mkdirs()
-        return dir
+    private fun savePlaylistOrder(destDir: File, orderedBaseNames: List<String>) {
+        if (orderedBaseNames.isEmpty()) return
+        try {
+            val clean = orderedBaseNames.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            if (clean.isNotEmpty()) {
+                File(destDir, ".potlyfy_order.txt").writeText(clean.joinToString("\n"))
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun sortFilesByOrder(files: List<File>, orderedBaseNames: List<String>): List<File> {
+        if (orderedBaseNames.isEmpty()) return files
+        val rank = HashMap<String, Int>(orderedBaseNames.size * 2)
+        orderedBaseNames.forEachIndexed { idx, base ->
+            val k = base.trim().lowercase()
+            if (k.isNotEmpty() && !rank.containsKey(k)) rank[k] = idx
+        }
+        return files.sortedWith(
+            compareBy<File>(
+                { rank[it.nameWithoutExtension.lowercase()] ?: rank[it.name.lowercase()] ?: Int.MAX_VALUE },
+                { it.lastModified() }
+            )
+        )
     }
 
     private fun sanitizeName(raw: String): String {
@@ -901,10 +927,21 @@ class PotlyfyDownloadService : Service() {
     private fun runSpotifyTask(task: DownloadTask.UrlTask) {
         val cb = PotlyfyDownloadBus.pendingCompletions.remove(task.jobId)
         try {
-            updateProgress(2f, -1L, "Lendo link do Spotify...", "starting")
+            updateProgress(2f, -1L, if (task.url == "potlyfy://catalog") "Potlyfy" else "Lendo link do Spotify...", "starting")
             if (cancelRequested.get()) throw RuntimeException("Download cancelado.")
 
-            val resolved = SpotifyResolver.resolve(task.url)
+            val catalog = task.url == "potlyfy://catalog"
+            DiagnosticRing.add("download", if (catalog) "catalog started" else "Spotify started")
+            val resolved = if (catalog) {
+                val songs = org.json.JSONArray(task.existingTracksJson)
+                SpotifyResolvedCollection("track", task.folderName, "", (0 until songs.length()).map { i ->
+                    val t = songs.getJSONObject(i)
+                    val id = t.optString("videoId")
+                    require(id.isEmpty() || id.matches(Regex("[A-Za-z0-9_-]{11}")))
+                    SpotifyTrackInfo(t.optString("spotifyId"), t.getString("title"), t.getString("artist"),
+                        t.optLong("durationSec") * 1000, t.optString("coverUri"), id)
+                })
+            } else SpotifyResolver.resolve(task.url)
             if (cancelRequested.get()) throw RuntimeException("Download cancelado.")
 
             val effectiveFolder = if (task.folderName.startsWith("Playlist_") || task.folderName.isBlank()) {
@@ -931,9 +968,10 @@ class PotlyfyDownloadService : Service() {
             updateProgress(3f, -1L, "Verificando músicas já baixadas...", "starting")
             val matchDirs = findMatchingExistingDirs(destDir, effectiveFolder)
             val archiveIds = loadArchiveIds(destDir, matchDirs)
-            val existingKeys = collectSmartExistingKeys(destDir, effectiveFolder, task.existingTracksJson)
+            val existingKeys = if (catalog) emptySet() else collectSmartExistingKeys(destDir, effectiveFolder, task.existingTracksJson)
 
             val pendingTracks = resolved.tracks.filter { spTrack ->
+                if (catalog) return@filter true
                 val spKey = "sp:${spTrack.id}"
                 if (spTrack.id.isNotBlank() && archiveIds.contains(spKey)) return@filter false
                 !isTrackAlreadyPresent(spTrack.title, spTrack.artist, existingKeys)
@@ -978,17 +1016,23 @@ class PotlyfyDownloadService : Service() {
                         waitIfPaused()
                         if (cancelRequested.get()) return@submit
 
-                        val safeFileBase = sanitizeName("${spTrack.artist} - ${spTrack.title}").take(105)
+                        val base = sanitizeName("${spTrack.artist} - ${spTrack.title}").take(88)
+                        val suffix = spTrack.videoId.ifBlank { spTrack.id }.filter { it.isLetterOrDigit() || it == '-' || it == '_' }.take(24)
+                        val safeFileBase = if (catalog && suffix.isNotEmpty()) "$base [$suffix]" else base
                         val procId = "sp_${task.jobId}_$idx"
                         activeProcessIds.add(procId)
                         try {
-                            val match = YtmInnerTubeClient.matchSpotifyTrack(
+                            val match = if (spTrack.videoId.isNotBlank()) {
+                                YtmSongMatch(spTrack.videoId, spTrack.title, spTrack.artist,
+                                    (spTrack.durationMs / 1000).toInt(), spTrack.coverUrl)
+                            } else YtmInnerTubeClient.matchSpotifyTrack(
                                 spTrack.title,
                                 spTrack.artist,
                                 spTrack.durationMs
                             )
                             if (match == null) {
                                 failedCount.incrementAndGet()
+                                DiagnosticRing.add("download", "${spTrack.title}: no catalog match")
                                 lastFailureReason.set("Faixa não encontrada no YouTube Music")
                                 return@submit
                             }
@@ -1014,7 +1058,7 @@ class PotlyfyDownloadService : Service() {
                                 produced = YtmInnerTubeClient.downloadAudioNative(
                                     videoId = match.videoId,
                                     destFile = targetM4a,
-                                    isCancelled = { cancelRequested.get() },
+                                    isCancelled = { waitIfPaused(); cancelRequested.get() },
                                     onProgress = { pct ->
                                         if (!cancelRequested.get() && !pauseRequested.get()) {
                                             val doneNow = completedCount.get()
@@ -1025,7 +1069,7 @@ class PotlyfyDownloadService : Service() {
                                             updateProgress(
                                                 overall,
                                                 -1L,
-                                                "Spotify ($doneNow/$total) • ${spTrack.title.take(40)}",
+                                                "Potlyfy ($doneNow/$total) • ${spTrack.title.take(40)}",
                                                 "downloading"
                                             )
                                         }
@@ -1055,12 +1099,13 @@ class PotlyfyDownloadService : Service() {
                                             updateProgress(
                                                 overall,
                                                 eta,
-                                                "Spotify ($doneNow/$total) • ${spTrack.title.take(40)}",
+                                                "Potlyfy ($doneNow/$total) • ${spTrack.title.take(40)}",
                                                 "downloading"
                                             )
                                         }
                                     }
                                 } catch (dlEx: Exception) {
+                                    DiagnosticRing.add("download", "${spTrack.title}: $dlEx")
                                     lastFailureReason.set(dlEx.message?.take(120) ?: "Falha no yt-dlp")
                                 }
                                 produced = destDir.listFiles()?.any {
@@ -1072,6 +1117,7 @@ class PotlyfyDownloadService : Service() {
                                 File(destDir, "$safeFileBase.meta.json").delete()
                                 File(destDir, "$safeFileBase.sq.jpg").delete()
                                 failedCount.incrementAndGet()
+                                DiagnosticRing.add("download", "${spTrack.title}: no audio file")
                                 if (lastFailureReason.get().isBlank()) {
                                     lastFailureReason.set("Nenhum arquivo de áudio foi gravado")
                                 }
@@ -1085,6 +1131,7 @@ class PotlyfyDownloadService : Service() {
                             failedCount.incrementAndGet()
                             lastFailureReason.set(e.message?.take(120) ?: "Erro desconhecido")
                             Log.w(TAG, "Spotify track '${spTrack.title}' failed: ${e.message}")
+                            DiagnosticRing.add("download", "Spotify track '${spTrack.title}' failed: ${e.message}")
                         } finally {
                             activeProcessIds.remove(procId)
                             val doneNow = completedCount.incrementAndGet()
@@ -1092,7 +1139,7 @@ class PotlyfyDownloadService : Service() {
                             updateProgress(
                                 overall,
                                 -1L,
-                                "Spotify $doneNow de $total • ${spTrack.title.take(38)}",
+                                "Potlyfy $doneNow de $total • ${spTrack.title.take(38)}",
                                 if (pauseRequested.get()) "paused" else "downloading"
                             )
                         }
@@ -1109,21 +1156,31 @@ class PotlyfyDownloadService : Service() {
 
             if (cancelRequested.get()) throw RuntimeException("Download cancelado.")
 
-            val afterFiles = destDir.listFiles()
-                ?.filter { isAudioFile(it) }
-                ?.sortedBy { it.lastModified() } ?: emptyList()
+            val orderedBaseNames = resolved.tracks.map { spTrack ->
+                val base = sanitizeName("${spTrack.artist} - ${spTrack.title}").take(88)
+                val suffix = spTrack.videoId.ifBlank { spTrack.id }.filter { it.isLetterOrDigit() || it == '-' || it == '_' }.take(24)
+                if (catalog && suffix.isNotEmpty()) "$base [$suffix]" else base
+            }
+            if (resolved.type != "track" && orderedBaseNames.size > 1) {
+                savePlaylistOrder(destDir, orderedBaseNames)
+            }
+
+            val afterFiles = sortFilesByOrder(
+                destDir.listFiles()?.filter { isAudioFile(it) } ?: emptyList(),
+                orderedBaseNames
+            )
             val addedFiles = afterFiles.filter { !beforeFiles.contains(it.name) }
-            val resultFiles = if (addedFiles.isNotEmpty()) addedFiles else afterFiles
+            val resultFiles = if (catalog || addedFiles.isNotEmpty()) addedFiles else afterFiles
 
             if (resultFiles.isEmpty() && failedCount.get() > 0) {
                 val detail = lastFailureReason.get().ifBlank { "Verifique sua conexão com a internet" }
                 throw RuntimeException("Não foi possível baixar as faixas do Spotify (${failedCount.get()}/$total falharam): $detail")
             }
 
-            val msg = "Spotify concluído: ${resultFiles.size} faixa(s) em \"$effectiveFolder\""
+            val msg = "Potlyfy • ${resultFiles.size} faixa(s) em \"$effectiveFolder\""
             PotlyfyDownloadBus.emitProgress(100f, 0L, msg, "done")
             PotlyfyDownloadBus.emitFinished(task.jobId, true, msg, resultFiles.size)
-            postDoneNotification("Spotify concluído", msg)
+            postDoneNotification("Potlyfy", msg)
 
             cb?.invoke(
                 Result.success(
@@ -1136,6 +1193,7 @@ class PotlyfyDownloadService : Service() {
             )
         } catch (e: Exception) {
             Log.e(TAG, "runSpotifyTask failed", e)
+            DiagnosticRing.add("download", "runSpotifyTask failed $e")
             val errMsg = e.message ?: "Erro ao baixar do Spotify"
             PotlyfyDownloadBus.emitProgress(0f, -1L, "Erro: $errMsg", "error")
             PotlyfyDownloadBus.emitFinished(task.jobId, false, errMsg, 0)
@@ -1144,7 +1202,7 @@ class PotlyfyDownloadService : Service() {
     }
 
     private fun runUrlTask(task: DownloadTask.UrlTask) {
-        if (SpotifyResolver.isSpotifyUrl(task.url)) {
+        if (task.url == "potlyfy://catalog" || SpotifyResolver.isSpotifyUrl(task.url)) {
             runSpotifyTask(task)
             return
         }
@@ -1248,7 +1306,7 @@ class PotlyfyDownloadService : Service() {
                                     nativeOk = YtmInnerTubeClient.downloadAudioNative(
                                         videoId = entry.videoId,
                                         destFile = targetM4a,
-                                        isCancelled = { cancelRequested.get() },
+                                        isCancelled = { waitIfPaused(); cancelRequested.get() },
                                         onProgress = { pct ->
                                             if (!cancelRequested.get()) {
                                                 val doneNow = completedCount.get()
@@ -1310,6 +1368,7 @@ class PotlyfyDownloadService : Service() {
                                 }
                             } catch (e: Exception) {
                                 Log.w(TAG, "Track ${entry.title} failed: ${e.message}")
+                                DiagnosticRing.add("download", "Track ${entry.title} failed: ${e.message}")
                             } finally {
                                 activeProcessIds.remove(procId)
                                 val doneNow = completedCount.incrementAndGet()
@@ -1357,6 +1416,7 @@ class PotlyfyDownloadService : Service() {
                     } catch (firstErr: Exception) {
                         if (cancelRequested.get()) throw firstErr
                         Log.w(TAG, "Single track failed, updating yt-dlp & retrying: ${firstErr.message}")
+                        DiagnosticRing.add("download", "Single track failed, updating yt-dlp & retrying: ${firstErr.message}")
                         ensureEngineReady(true)
                         val retryReq = buildFastAudioRequest(
                             task.url,
@@ -1376,9 +1436,16 @@ class PotlyfyDownloadService : Service() {
 
             if (cancelRequested.get()) throw RuntimeException("Download cancelado.")
 
-            val afterFiles = destDir.listFiles()
-                ?.filter { isAudioFile(it) }
-                ?.sortedBy { it.lastModified() } ?: emptyList()
+            val ytOrderedBases = if (entries.size > 1) {
+                entries.map { e ->
+                    sanitizeName(if (e.artist.isNotBlank()) "${e.artist} - ${e.title}" else e.title).take(105)
+                }.also { savePlaylistOrder(destDir, it) }
+            } else emptyList()
+
+            val afterFiles = sortFilesByOrder(
+                destDir.listFiles()?.filter { isAudioFile(it) } ?: emptyList(),
+                ytOrderedBases
+            )
 
             val addedFiles = afterFiles.filter { !beforeFiles.contains(it.name) }
             val resultFiles = if (addedFiles.isNotEmpty()) addedFiles else {
@@ -1409,6 +1476,7 @@ class PotlyfyDownloadService : Service() {
             )
         } catch (e: Exception) {
             Log.e(TAG, "runUrlTask failed", e)
+            DiagnosticRing.add("download", "runUrlTask failed $e")
             val errMsg = e.message ?: "Erro no download"
             PotlyfyDownloadBus.emitProgress(0f, -1L, "Erro: $errMsg", "error")
             PotlyfyDownloadBus.emitFinished(task.jobId, false, errMsg, 0)
@@ -1704,7 +1772,7 @@ class PotlyfyDownloadService : Service() {
         } catch (_: Exception) {}
     }
 
-    private fun acquireLocks() {
+    @Synchronized private fun acquireLocks() {
         try {
             if (wakeLock == null) {
                 val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -1732,7 +1800,7 @@ class PotlyfyDownloadService : Service() {
         } catch (_: Exception) {}
     }
 
-    private fun releaseLocks() {
+    @Synchronized private fun releaseLocks() {
         try {
             if (wakeLock?.isHeld == true) wakeLock?.release()
         } catch (_: Exception) {}

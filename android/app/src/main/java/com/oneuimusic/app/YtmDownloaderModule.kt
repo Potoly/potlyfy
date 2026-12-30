@@ -1,5 +1,21 @@
 package com.oneuimusic.app
 
+import android.accounts.Account
+import android.app.Activity
+import com.facebook.react.bridge.BaseActivityEventListener
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.ClearTokenRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.auth.api.identity.RevokeAccessRequest
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
+import com.google.android.gms.common.api.Scope
+import com.google.android.gms.tasks.Tasks
+import java.io.IOException
+import java.util.concurrent.CancellationException
+import java.util.concurrent.TimeUnit
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -62,10 +78,19 @@ class YtmDownloaderModule(private val reactContext: ReactApplicationContext) :
     private var activePrefetchProcId: String? = null
     private var volumeReceiver: BroadcastReceiver? = null
 
+    @ReactMethod
+    fun diagnostic(area: String, message: String) = DiagnosticRing.add(area, message)
+
+    @ReactMethod
+    fun diagnostics(promise: Promise) = promise.resolve(DiagnosticRing.snapshot())
+
     override fun getName(): String = "YtmDownloader"
 
     override fun initialize() {
         super.initialize()
+        reactContext.addActivityEventListener(accountListener)
+        DiagnosticRing.init(reactContext)
+        YtmInnerTubeClient.initCoverCache(reactContext)
         registerVolumeObserver()
         PotlyfyDownloadBus.onProgress = { progress, eta, line, status ->
             emitProgress(progress, eta, line, status)
@@ -89,6 +114,10 @@ class YtmDownloaderModule(private val reactContext: ReactApplicationContext) :
     }
 
     override fun invalidate() {
+        reactContext.removeActivityEventListener(accountListener)
+        accountToken = null
+        accountRef = null
+        pendingAuth = null
         super.invalidate()
         PotlyfyDownloadBus.onProgress = null
         PotlyfyDownloadBus.onFinished = null
@@ -265,6 +294,7 @@ class YtmDownloaderModule(private val reactContext: ReactApplicationContext) :
         downloadExecutor.execute {
             try {
                 Thread.sleep(2500L)
+                if (reactContext.lifecycleState != com.facebook.react.common.LifecycleState.RESUMED) return@execute
                 ensureInitialized()
                 val st = ensureYtDlpUpToDate(false)
                 if (st.contains("DONE", ignoreCase = true) && YtmStreamWorker.isWorkerWarm()) {
@@ -296,35 +326,6 @@ class YtmDownloaderModule(private val reactContext: ReactApplicationContext) :
         } catch (e: Exception) {
             promise.reject("DIR_ERROR", e.message, e)
         }
-    }
-
-    private fun buildDownloadRequest(
-        url: String,
-        destDir: File,
-        isSingleTrack: Boolean,
-        playerClients: String?
-    ): YoutubeDLRequest {
-        val request = YoutubeDLRequest(url.trim())
-        request.addOption("-x")
-        request.addOption("--audio-format", "mp3")
-        request.addOption("--audio-quality", "0")
-        request.addOption("-f", "bestaudio/best")
-        request.addOption("--embed-metadata")
-        request.addOption("--embed-thumbnail")
-        request.addOption("--write-thumbnail")
-        request.addOption("--convert-thumbnails", "jpg")
-        request.addOption("--ignore-errors")
-        request.addOption("--no-overwrites")
-        request.addOption("--no-check-certificates")
-        request.addOption("--force-ipv4")
-        if (!playerClients.isNullOrBlank()) {
-            request.addOption("--extractor-args", "youtube:player_client=$playerClients")
-        }
-        if (isSingleTrack) {
-            request.addOption("--no-playlist")
-        }
-        request.addOption("-o", "${destDir.absolutePath}/%(title).110s.%(ext)s")
-        return request
     }
 
     @ReactMethod
@@ -415,8 +416,9 @@ class YtmDownloaderModule(private val reactContext: ReactApplicationContext) :
         existingTracksJson: String?,
         promise: Promise
     ) {
+        val jobId = "url_" + java.util.UUID.randomUUID()
         try {
-            val jobId = "url_${System.currentTimeMillis()}_${(Math.random() * 9999).toInt()}"
+
             PotlyfyDownloadBus.pendingCompletions[jobId] = { res ->
                 res.onSuccess { data ->
                     ioExecutor.execute {
@@ -453,11 +455,14 @@ class YtmDownloaderModule(private val reactContext: ReactApplicationContext) :
                 putExtra(PotlyfyDownloadService.EXTRA_SINGLE, isSingleTrack)
                 putExtra(PotlyfyDownloadService.EXTRA_FORMAT, format?.ifBlank { "m4a" } ?: "m4a")
                 if (!existingTracksJson.isNullOrBlank()) {
-                    putExtra(PotlyfyDownloadService.EXTRA_EXISTING_TRACKS, existingTracksJson)
+                    PotlyfyDownloadBus.payloads[jobId] = existingTracksJson
                 }
             }
             ContextCompat.startForegroundService(reactContext, svcIntent)
         } catch (e: Exception) {
+            PotlyfyDownloadBus.payloads.remove(jobId)
+            PotlyfyDownloadBus.pendingCompletions.remove(jobId)
+            DiagnosticRing.add("download", e.toString())
             Log.e(TAG, "downloadUrl launch failed", e)
             promise.reject("DOWNLOAD_ERROR", e.message ?: "Falha ao iniciar serviço de download", e)
         }
@@ -538,35 +543,6 @@ class YtmDownloaderModule(private val reactContext: ReactApplicationContext) :
         }
     }
 
-    private fun downloadBinaryFile(urlStr: String, dst: File) {
-        val tmp = File(dst.parentFile, dst.name + ".part")
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 10000
-            readTimeout = 30000
-            requestMethod = "GET"
-        }
-        try {
-            val code = conn.responseCode
-            if (code != 200) throw RuntimeException("HTTP $code")
-            conn.inputStream.use { input ->
-                FileOutputStream(tmp).use { output ->
-                    val buf = ByteArray(32768)
-                    var read: Int
-                    while (input.read(buf).also { read = it } != -1) {
-                        output.write(buf, 0, read)
-                    }
-                }
-            }
-            if (dst.exists()) dst.delete()
-            tmp.renameTo(dst)
-        } catch (e: Exception) {
-            if (tmp.exists()) tmp.delete()
-            throw e
-        } finally {
-            conn.disconnect()
-        }
-    }
-
     /**
      * Ultra-fast directory listing (<30ms for 500+ MP3s): reads filenames + already-cached covers
      * without running MediaMetadataRetriever, so the app UI renders albums immediately on launch.
@@ -640,9 +616,29 @@ class YtmDownloaderModule(private val reactContext: ReactApplicationContext) :
             ?.filter { it.isDirectory && !it.name.startsWith(".") }
             ?.sortedByDescending { it.lastModified() } ?: emptyList()
         for (dir in subDirs) {
-            val audioFiles = dir.listFiles()
-                ?.filter { PotlyfyDownloadService.isAudioFile(it) }
-                ?.sortedBy { it.name.lowercase() } ?: emptyList()
+            val rawFiles = dir.listFiles()?.filter { PotlyfyDownloadService.isAudioFile(it) } ?: emptyList()
+            val orderFile = File(dir, ".potlyfy_order.txt")
+            val audioFiles = if (orderFile.exists()) {
+                val rank = HashMap<String, Int>()
+                runCatching {
+                    orderFile.readLines().forEachIndexed { idx, line ->
+                        val k = line.trim().lowercase()
+                        if (k.isNotEmpty() && !rank.containsKey(k)) rank[k] = idx
+                    }
+                }
+                if (rank.isNotEmpty()) {
+                    rawFiles.sortedWith(
+                        compareBy<File>(
+                            { rank[it.nameWithoutExtension.lowercase()] ?: rank[it.name.lowercase()] ?: Int.MAX_VALUE },
+                            { it.name.lowercase() }
+                        )
+                    )
+                } else {
+                    rawFiles.sortedBy { it.name.lowercase() }
+                }
+            } else {
+                rawFiles.sortedBy { it.name.lowercase() }
+            }
             if (audioFiles.isNotEmpty()) {
                 out.add(Triple(dir.name, dir, audioFiles))
             }
@@ -1261,18 +1257,7 @@ class YtmDownloaderModule(private val reactContext: ReactApplicationContext) :
         return try {
             val clean = uriStr.trim()
             val bytes: ByteArray = if (clean.startsWith("http://") || clean.startsWith("https://")) {
-                val conn = (URL(clean).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 5000
-                    readTimeout = 7000
-                    requestMethod = "GET"
-                    setRequestProperty("User-Agent", "Mozilla/5.0")
-                }
-                try {
-                    if (conn.responseCode != 200) return null
-                    conn.inputStream.use { it.readBytes() }
-                } finally {
-                    conn.disconnect()
-                }
+                YtmInnerTubeClient.coverBytes(clean) ?: return null
             } else {
                 val stream = if (clean.startsWith("content://")) {
                     reactContext.contentResolver.openInputStream(Uri.parse(clean))
@@ -1527,6 +1512,272 @@ class YtmDownloaderModule(private val reactContext: ReactApplicationContext) :
 
     private val streamCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
 
+    // The authorization grant stays in Play Services. Never expose a token to JS or store it on disk.
+    private val ytReadOnlyScope = Scope("https://www.googleapis.com/auth/youtube.readonly")
+    @Volatile private var accountToken: String? = null
+    @Volatile private var accountRef: Account? = null
+    private var pendingAuth: Promise? = null
+    private val accountListener = object : BaseActivityEventListener() {
+        override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
+            if (requestCode != 7318) return
+            val promise = pendingAuth ?: return
+            pendingAuth = null
+            try {
+                if (data == null) {
+                    DiagnosticRing.add("login", "cancelled resultCode=$resultCode")
+                    promise.resolve(false)
+                    return
+                }
+                // Even if resultCode != RESULT_OK, extract Play Services ApiException (e.g. code 8 UNREGISTERED_ON_API_CONSOLE!)
+                val auth = Identity.getAuthorizationClient(activity).getAuthorizationResultFromIntent(data)
+                if (resultCode != Activity.RESULT_OK) {
+                    DiagnosticRing.add("login", "cancelled resultCode=$resultCode")
+                    promise.resolve(false)
+                    return
+                }
+                accountRef = runCatching { auth.toGoogleSignInAccount()?.account }.getOrNull() ?: accountRef
+                completeAuth(auth.accessToken, promise)
+            } catch (e: Exception) { authFailure(promise, e) }
+        }
+    }
+
+    private fun clearCachedPlayServicesToken(token: String?) {
+        if (token.isNullOrBlank()) return
+        runCatching {
+            val req = ClearTokenRequest.builder().setToken(token).build()
+            Tasks.await(Identity.getAuthorizationClient(reactContext).clearToken(req), 4, TimeUnit.SECONDS)
+        }
+    }
+
+    private fun authFailure(promise: Promise, e: Exception) {
+        val code = (e as? ApiException)?.statusCode
+        DiagnosticRing.add("login", "${e.javaClass.simpleName} code=$code")
+        when (code) {
+            CommonStatusCodes.CANCELED, 12501 -> {
+                // User dismissed consent / account picker
+                promise.resolve(false)
+            }
+            CommonStatusCodes.DEVELOPER_ERROR, CommonStatusCodes.INTERNAL_ERROR, 12500, 28436, 28444 -> {
+                promise.reject("AUTH_OAUTH_CONFIG", "OAuth configuration error (code $code)")
+            }
+            CommonStatusCodes.NETWORK_ERROR, CommonStatusCodes.TIMEOUT -> {
+                promise.reject("AUTH_NETWORK", "Network error during Google sign-in (code $code)")
+            }
+            ConnectionResult.SERVICE_MISSING,
+            ConnectionResult.SERVICE_VERSION_UPDATE_REQUIRED,
+            ConnectionResult.SERVICE_DISABLED,
+            ConnectionResult.SERVICE_INVALID -> {
+                promise.reject("AUTH_PLAY_SERVICES", "Google Play Services unavailable (code $code)")
+            }
+            else -> {
+                val detail = if (code != null) "Google authorization failed (code $code)" else "Google authorization failed"
+                promise.reject("AUTH_ERROR", detail)
+            }
+        }
+    }
+
+    private fun completeAuth(token: String?, promise: Promise) {
+        if (token.isNullOrBlank()) return authFailure(promise, IllegalStateException("Empty token"))
+        accountToken = token
+        DiagnosticRing.add("login", "authorized")
+        promise.resolve(true)
+    }
+
+    @ReactMethod
+    fun getYoutubeAuthState(promise: Promise) {
+        try {
+            val playStatus = GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(reactContext)
+            val map = Arguments.createMap().apply {
+                putBoolean("hasSessionToken", !accountToken.isNullOrBlank())
+                putBoolean("playServicesOk", playStatus == ConnectionResult.SUCCESS)
+                putInt("playServicesCode", playStatus)
+            }
+            promise.resolve(map)
+        } catch (e: Exception) {
+            promise.reject("AUTH_STATE", "Could not inspect Google auth state")
+        }
+    }
+
+    @ReactMethod
+    fun authorizeYoutube(promise: Promise) {
+        reactContext.runOnUiQueueThread {
+            val activity = reactContext.currentActivity
+            if (activity == null || pendingAuth != null) {
+                promise.reject("AUTH_BUSY", "Activity unavailable")
+                return@runOnUiQueueThread
+            }
+            val playStatus = GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(activity)
+            if (playStatus != ConnectionResult.SUCCESS) {
+                DiagnosticRing.add("login", "playServicesUnavailable code=$playStatus")
+                promise.reject("AUTH_PLAY_SERVICES", "Google Play Services unavailable (code $playStatus)")
+                return@runOnUiQueueThread
+            }
+            val request = AuthorizationRequest.builder()
+                .setRequestedScopes(listOf(ytReadOnlyScope))
+                .build()
+            Identity.getAuthorizationClient(activity).authorize(request).addOnSuccessListener { result ->
+                try {
+                    val intent = if (result.hasResolution()) result.pendingIntent else null
+                    if (intent != null) {
+                        pendingAuth = promise
+                        activity.startIntentSenderForResult(intent.intentSender, 7318, null, 0, 0, 0)
+                    } else {
+                        accountRef = runCatching { result.toGoogleSignInAccount()?.account }.getOrNull() ?: accountRef
+                        completeAuth(result.accessToken, promise)
+                    }
+                } catch (e: Exception) {
+                    pendingAuth = null
+                    authFailure(promise, e)
+                }
+            }.addOnFailureListener { authFailure(promise, it) }
+        }
+    }
+
+    @ReactMethod
+    fun youtubeChannelInfo(promise: Promise) {
+        ioExecutor.execute {
+            val token = accountToken
+            if (token.isNullOrBlank()) {
+                promise.reject("API_UNAUTHORIZED", "Session expired")
+                return@execute
+            }
+            try {
+                val info = YtmInnerTubeClient.accountChannelInfo(token)
+                promise.resolve(info.toString())
+            } catch (e: YtmInnerTubeClient.YoutubeApiException) {
+                if (e.httpCode == 401) {
+                    accountToken = null
+                    clearCachedPlayServicesToken(token)
+                    promise.reject("API_UNAUTHORIZED", "HTTP 401 ${e.reason}".trim())
+                } else if (e.httpCode == 403) {
+                    promise.reject("API_FORBIDDEN", "HTTP 403 ${e.reason}".trim())
+                } else {
+                    promise.reject("SYNC_ERROR", "HTTP ${e.httpCode} ${e.reason}".trim())
+                }
+            } catch (e: IOException) {
+                DiagnosticRing.add("login", "channel network ${e.javaClass.simpleName}")
+                promise.reject("API_NETWORK", "Network error")
+            } catch (e: Exception) {
+                DiagnosticRing.add("login", "channel ${e.javaClass.simpleName}")
+                promise.reject("SYNC_ERROR", "Could not load YouTube channel")
+            }
+        }
+    }
+
+    @ReactMethod
+    fun youtubeLibrary(id: String, promise: Promise) {
+        ioExecutor.execute {
+            val token = accountToken
+            if (token.isNullOrBlank()) {
+                promise.reject("API_UNAUTHORIZED", "Session expired")
+                return@execute
+            }
+            try {
+                // onActivityResult can resolve a few ms before onHostResume flips lifecycleState to RESUMED
+                var waitMs = 0
+                while (reactContext.lifecycleState != com.facebook.react.common.LifecycleState.RESUMED && waitMs < 400) {
+                    try { Thread.sleep(25) } catch (_: InterruptedException) { break }
+                    waitMs += 25
+                }
+                val result = YtmInnerTubeClient.accountData(token, id) {
+                    accountToken == token && reactContext.lifecycleState == com.facebook.react.common.LifecycleState.RESUMED
+                }
+                promise.resolve(result.toString())
+            } catch (e: YtmInnerTubeClient.YoutubeApiException) {
+                when (e.httpCode) {
+                    401 -> {
+                        accountToken = null
+                        clearCachedPlayServicesToken(token)
+                        promise.reject("API_UNAUTHORIZED", "HTTP 401 ${e.reason}".trim())
+                    }
+                    403 -> promise.reject("API_FORBIDDEN", "HTTP 403 ${e.reason}".trim())
+                    404 -> promise.reject("API_NOT_FOUND", "HTTP 404 ${e.reason}".trim())
+                    else -> promise.reject("SYNC_ERROR", "HTTP ${e.httpCode} ${e.reason}".trim())
+                }
+            } catch (_: CancellationException) {
+                promise.reject("SYNC_INTERRUPTED", "App inactive")
+            } catch (e: IOException) {
+                DiagnosticRing.add("login", "sync network ${e.javaClass.simpleName}")
+                promise.reject("API_NETWORK", "Network error")
+            } catch (e: Exception) {
+                DiagnosticRing.add("login", "sync ${e.javaClass.simpleName}")
+                promise.reject("SYNC_ERROR", "Could not load YouTube data")
+            }
+        }
+    }
+
+    @ReactMethod
+    fun disconnectYoutube(promise: Promise) {
+        val token = accountToken
+        val acct = accountRef
+        accountToken = null
+        accountRef = null
+        ioExecutor.execute {
+            var revoked = false
+            if (!token.isNullOrBlank()) {
+                revoked = runCatching { YtmInnerTubeClient.revoke(token) }.getOrDefault(false)
+                clearCachedPlayServicesToken(token)
+            }
+            if (acct != null) {
+                val psRevoked = runCatching {
+                    val req = RevokeAccessRequest.builder()
+                        .setAccount(acct)
+                        .setScopes(listOf(ytReadOnlyScope))
+                        .build()
+                    Tasks.await(Identity.getAuthorizationClient(reactContext).revokeAccess(req), 5, TimeUnit.SECONDS)
+                    true
+                }.getOrDefault(false)
+                revoked = revoked || psRevoked
+            }
+            DiagnosticRing.add("login", "disconnected revoked=$revoked")
+            promise.resolve(revoked)
+        }
+    }
+
+    @ReactMethod
+    fun spotifyCollection(url: String, promise: Promise) {
+        ioExecutor.execute {
+            try {
+                val collection = SpotifyResolver.resolve(url)
+                val tracks = org.json.JSONArray()
+                for (song in collection.tracks) {
+                    tracks.put(JSONObject().put("spotifyId", song.id).put("title", song.title)
+                        .put("artist", song.artist).put("durationSec", song.durationMs / 1000)
+                        .put("kind", "song").put("thumbnailUrl", song.coverUrl.ifBlank { collection.coverUrl }))
+                }
+                promise.resolve(JSONObject().put("title", collection.title).put("sourceUrl", url)
+                    .put("thumbnailUrl", collection.coverUrl).put("tracks", tracks).toString())
+            } catch (e: Exception) {
+                DiagnosticRing.add("spotify", e.toString())
+                promise.reject("SPOTIFY", e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun matchSong(title: String, artist: String, seconds: Double, promise: Promise) {
+        ioExecutor.execute {
+            try {
+                promise.resolve(YtmInnerTubeClient.matchSpotifyTrack(title, artist, (seconds * 1000).toLong())?.videoId)
+            } catch (e: Exception) { promise.reject("MATCH", e) }
+        }
+    }
+
+    @ReactMethod
+    fun plainLyrics(id: String, title: String, artist: String, seconds: Double, promise: Promise) {
+        ioExecutor.execute {
+            try {
+                val video = id.ifBlank {
+                    YtmInnerTubeClient.matchSpotifyTrack(title, artist, (seconds * 1000).toLong())?.videoId.orEmpty()
+                }
+                promise.resolve(if (video.isBlank()) "" else YtmInnerTubeClient.plainLyrics(video))
+            } catch (e: Exception) {
+                DiagnosticRing.add("lyrics", e.toString())
+                promise.resolve("")
+            }
+        }
+    }
+
     @ReactMethod
     fun ytmSearch(query: String, filter: String, promise: Promise) {
         ioExecutor.execute {
@@ -1541,6 +1792,15 @@ class YtmDownloaderModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun recentReleases(artist: String, promise: Promise) {
+        ioExecutor.execute {
+            try {
+                promise.resolve(YtmInnerTubeClient.getArtistDiscography(artist, true).toString())
+            } catch (_: Exception) { promise.resolve("[]") }
+        }
+    }
+
+    @ReactMethod
     fun ytmGetArtistDiscography(artistName: String, promise: Promise) {
         ioExecutor.execute {
             try {
@@ -1548,6 +1808,19 @@ class YtmDownloaderModule(private val reactContext: ReactApplicationContext) :
                 promise.resolve(arr.toString())
             } catch (e: Exception) {
                 Log.w(TAG, "ytmGetArtistDiscography failed ($artistName): ${e.message}")
+                promise.resolve("[]")
+            }
+        }
+    }
+
+    @ReactMethod
+    fun ytmGetSimilarSongs(videoId: String, promise: Promise) {
+        ioExecutor.execute {
+            try {
+                val arr = YtmInnerTubeClient.getSimilarSongs(videoId, 18)
+                promise.resolve(arr.toString())
+            } catch (e: Exception) {
+                DiagnosticRing.add("radio", "ytmGetSimilarSongs error seed=$videoId: ${e.message}")
                 promise.resolve("[]")
             }
         }
@@ -1672,6 +1945,7 @@ class YtmDownloaderModule(private val reactContext: ReactApplicationContext) :
         streamExecutor.execute {
             try {
                 val res = resolveStreamUrlInternal(cleanId, procId, false)
+                DiagnosticRing.add("stream", "$cleanId ${res.source} ${res.elapsedMs}ms ok=${res.url.isNotBlank()}")
                 if (res.url.isNotBlank()) {
                     promise.resolve(res.url)
                 } else {
@@ -1679,6 +1953,7 @@ class YtmDownloaderModule(private val reactContext: ReactApplicationContext) :
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "ytmResolveStreamUrl failed ($cleanId): ${e.message}")
+                DiagnosticRing.add("stream", "$cleanId $e")
                 promise.reject("STREAM_ERROR", e.message ?: "Falha ao carregar áudio online", e)
             } finally {
                 if (activeStreamProcId == procId) activeStreamProcId = null
@@ -1717,6 +1992,7 @@ class YtmDownloaderModule(private val reactContext: ReactApplicationContext) :
         streamExecutor.execute {
             try {
                 val res = resolveStreamUrlInternal(cleanId, procId, false)
+                DiagnosticRing.add("stream", "$cleanId ${res.source} ${res.elapsedMs}ms ok=${res.url.isNotBlank()}")
                 if (res.url.isNotBlank()) {
                     val map = Arguments.createMap().apply {
                         putString("url", res.url)
@@ -1729,6 +2005,7 @@ class YtmDownloaderModule(private val reactContext: ReactApplicationContext) :
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "ytmResolveStreamWithMeta failed ($cleanId): ${e.message}")
+                DiagnosticRing.add("stream", "$cleanId $e")
                 promise.reject("STREAM_ERROR", e.message ?: "Falha ao carregar áudio online", e)
             } finally {
                 if (activeStreamProcId == procId) activeStreamProcId = null
@@ -2108,7 +2385,7 @@ class YtmDownloaderModule(private val reactContext: ReactApplicationContext) :
                 @Suppress("DEPRECATION")
                 pm.getPackageInfo(reactContext.packageName, 0)
             }
-            val versionName = pInfo.versionName ?: "1.9.0"
+            val versionName = pInfo.versionName ?: "1.10.0"
             val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 pInfo.longVersionCode.toInt()
             } else {
@@ -2281,5 +2558,78 @@ class YtmDownloaderModule(private val reactContext: ReactApplicationContext) :
         } catch (e: Exception) {
             promise.reject("INSTALL_ERROR", e.message ?: "Falha ao abrir instalador", e)
         }
+    }
+}
+
+
+// Single writer, rich bounded ring buffer (1200 lines / 512 KB rotated). No periodic flush.
+internal object DiagnosticRing {
+    private val writer = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val lines = java.util.ArrayDeque<String>()
+    private var file: File? = null
+    private val timeFmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", java.util.Locale.US)
+    // Redact ONLY real credentials/tokens/cookies without wiping the rest of the log line
+    private val secretPairs = Regex(
+        """(?i)(authorization|cookie|set-cookie|x-goog-visitor-id|sapisid|__secure-\w*sid|bearer|access[_-]?token|refresh[_-]?token|client[_-]?secret|api[_-]?key|signature|sig)\s*[:=]\s*("[^"]*"|[^\s;,&]+)""",
+    )
+    private val jwtPattern = Regex("""eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}""")
+
+    @Synchronized fun init(context: Context) {
+        if (file != null) return
+        val f = File(context.noBackupFilesDir, "events.log")
+        file = f
+        for (part in listOf(File(f.path + ".old"), f)) {
+            runCatching { part.forEachLine { remember(it) } }
+        }
+        add("boot", "DiagnosticRing initialized • ${Build.MANUFACTURER} ${Build.MODEL} • Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) • ABI ${Build.SUPPORTED_ABIS.joinToString(",")}")
+    }
+
+    private fun remember(line: String) {
+        if (lines.size >= 1200) lines.removeFirst()
+        lines.addLast(line)
+    }
+
+    private fun redact(raw: String): String {
+        val noNewlines = raw.replace(Regex("""[\r\n\t]+"""), " ")
+        val step1 = secretPairs.replace(noNewlines) { m -> "${m.groupValues[1]}=[redacted]" }
+        return jwtPattern.replace(step1, "[jwt-redacted]")
+    }
+
+    @Synchronized fun add(area: String, message: String) {
+        val thread = Thread.currentThread().name.take(24)
+        val clean = redact(message).take(1000)
+        val ts = timeFmt.format(java.util.Date())
+        val line = "$ts [$thread] [$area] $clean"
+        remember(line)
+        val f = file ?: return
+        writer.execute {
+            runCatching {
+                if (f.length() > 512_000L) {
+                    val old = File(f.path + ".old")
+                    if (old.exists()) old.delete()
+                    f.renameTo(old)
+                }
+                f.appendText(line + "\n")
+            }
+        }
+    }
+
+    @Synchronized fun snapshot(): String {
+        val rt = Runtime.getRuntime()
+        val usedMb = (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L)
+        val maxMb = rt.maxMemory() / (1024L * 1024L)
+        val nativeMb = android.os.Debug.getNativeHeapAllocatedSize() / (1024L * 1024L)
+        val header = buildString {
+            appendLine("=== Potlyfy Diagnostic Log ===")
+            appendLine("App: Potlyfy 1.10.0")
+            appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})")
+            appendLine("Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
+            appendLine("ABIs: ${Build.SUPPORTED_ABIS.joinToString(", ")}")
+            appendLine("Heap: Java ${usedMb}/${maxMb} MB • Native ${nativeMb} MB")
+            appendLine("Generated: ${timeFmt.format(java.util.Date())}")
+            appendLine("Entries: ${lines.size}")
+            appendLine("==============================")
+        }
+        return header + lines.joinToString("\n").takeLast(250_000)
     }
 }

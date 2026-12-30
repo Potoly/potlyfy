@@ -1,4 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { NewsButton, useMusicNews } from './src/components/MusicNews';
+import { buildDownloadedTrackIndex, collection, findLocalMatch, isCollection, linkLocal, mergeOnline, onlineTrack, videoFor, videoOf, watch } from './src/utils/online';
+import { diagnostic } from './src/utils/diagnostics';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -7,16 +10,12 @@ import {
   BackHandler,
   DeviceEventEmitter,
   Dimensions,
-  Easing,
   FlatList,
   Image,
   LayoutAnimation,
   Modal,
-  PanResponder,
   PermissionsAndroid,
   Platform,
-  RefreshControl,
-  requireNativeComponent,
   ScrollView,
   Share,
   StyleSheet,
@@ -28,10 +27,8 @@ import {
   type ViewProps,
 } from 'react-native';
 
-const HomePageSwipeLock: React.ComponentType<ViewProps> =
-  Platform.OS === 'android' && UIManager.getViewManagerConfig?.('OneUiSwipeLock')
-    ? requireNativeComponent<ViewProps>('OneUiSwipeLock')
-    : View;
+import { getNativeAndroidView } from './src/native/getNativeAndroidView';
+
 import { StatusBar } from 'expo-status-bar';
 import { BlurTargetView } from 'expo-blur';
 import { useSafeAreaInsets } from './src/utils/safeArea';
@@ -41,12 +38,12 @@ import {
   requestNotificationPermissionsAsync,
   setAudioModeAsync,
   useAudioPlaylist,
-  type AudioPlayer,
+  type AudioPlayer, type AudioPlaylist,
 } from 'expo-audio';
 import * as ImagePicker from 'expo-image-picker';
 import * as Haptics from 'expo-haptics';
 import {
-  ArrowLeft,
+  ArrowLeft, Cloud, CircleCheck,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -61,7 +58,6 @@ import {
   ListPlus,
   MoreVertical,
   Music,
-  Pause,
   Pencil,
   Pin,
   Play,
@@ -80,6 +76,7 @@ import {
 import {
   DEFAULT_MINI_PLAYER_STYLE,
   DEFAULT_SETTINGS,
+  type YtmCollectionDetail,
   type Album,
   type AppSettings,
   type DownloadProgressEvent,
@@ -98,7 +95,6 @@ import {
   fetchArtistPhoto,
   fetchPcPlaylists,
   findYouTubeMusicLink,
-  getActiveDownloadState,
   getAppVersionInfo,
   getDeviceVolume,
   getDownloadQueueState,
@@ -110,6 +106,7 @@ import {
   shareAudioFile,
   shareMultipleAudioFiles,
   subscribeDeviceVolume,
+  subscribeDownloadProgress,
   subscribeDownloadFinished,
   subscribeDownloadQueue,
   syncPlaylistFromPc,
@@ -165,6 +162,7 @@ import {
   buildArtistsDirectory,
   getPrimaryArtistKey,
   normalizeArtistKey,
+  splitTrackArtists,
   type ArtistGroup,
 } from './src/utils/artistParser';
 import {
@@ -173,6 +171,9 @@ import {
   recordScanSummary,
   setDiagnosticsEnabled,
 } from './src/utils/perfMonitor';
+
+const HomePageSwipeLock: React.ComponentType<ViewProps> =
+  getNativeAndroidView<ViewProps>('OneUiSwipeLock') ?? View;
 
 const { width: SCREEN_W, height: SCREEN_H } = Dimensions.get('window');
 const CARD_GAP = 12;
@@ -234,6 +235,7 @@ const HomeSongRow: React.FC<HomeSongRowProps> = React.memo(
           {item.durationSec > 0 ? ` • ${formatTime(item.durationSec)}` : ''}
         </Text>
       </View>
+      {item.isOnline ? <Cloud size={15} color={textSecondary}/> : <CircleCheck size={14} color="#68dba6"/>}
       <TouchableOpacity
         delayPressIn={0}
         hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
@@ -303,6 +305,16 @@ if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental
   UIManager.setLayoutAnimationEnabledExperimental(true);
 }
 
+HomeSongRow.displayName = 'HomeSongRow';
+ArtistListRow.displayName = 'ArtistListRow';
+
+// Expo exposes imperative setters on its native shared object.
+function configurePlayer(player: AudioPlaylist, options: Partial<Pick<AudioPlaylist,'volume'|'playbackRate'|'loop'>>) {
+  if (options.volume !== undefined) player.volume = options.volume;
+  if (options.playbackRate !== undefined) player.playbackRate = options.playbackRate;
+  if (options.loop !== undefined) player.loop = options.loop;
+}
+
 function MainApp() {
   const insets = useSafeAreaInsets();
   const miniBlurTargetRef = useRef<React.ComponentRef<typeof View> | null>(null);
@@ -310,9 +322,28 @@ function MainApp() {
   const [albums, setAlbums] = useState<Album[]>([]);
   const [libraryTracks, setLibraryTracks] = useState<Track[]>([]);
   const [playbackHistory, setPlaybackHistory] = useState<PlaybackHistoryEntry[]>([]);
-  const [refreshingLibrary, setRefreshingLibrary] = useState(false);
+  const [isOnlineReachable, setIsOnlineReachable] = useState(true);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [ready, setReady] = useState(false);
+
+  // Playback Queue state
+  const [queue, setQueue] = useState<Track[]>([]);
+  const [queueIndex, setQueueIndex] = useState<number>(-1);
+  const [activeAlbumId, setActiveAlbumId] = useState<string | null>(null);
+
+  // Refs for stable callbacks
+  const albumsRef = useRef(albums);
+  const libraryTracksRef = useRef<Track[]>(libraryTracks);
+  const queueRef = useRef(queue);
+  const queueIndexRef = useRef(queueIndex);
+  const settingsRef = useRef(settings);
+  const activeAlbumIdRef = useRef(activeAlbumId);
+  useLayoutEffect(() => { albumsRef.current = albums; }, [albums]);
+  useLayoutEffect(() => { libraryTracksRef.current = libraryTracks; }, [libraryTracks]);
+  useLayoutEffect(() => { queueRef.current = queue; }, [queue]);
+  useLayoutEffect(() => { queueIndexRef.current = queueIndex; }, [queueIndex]);
+  useLayoutEffect(() => { settingsRef.current = settings; }, [settings]);
+  useLayoutEffect(() => { activeAlbumIdRef.current = activeAlbumId; }, [activeAlbumId]);
 
   const lang: AppLanguage = settings.language === 'pt' ? 'pt' : 'en';
   setActiveLanguage(lang);
@@ -327,8 +358,8 @@ function MainApp() {
 
   // App version & GitHub auto-updater state
   const [appVersionInfo, setAppVersionInfo] = useState({
-    versionName: '1.9.0',
-    versionCode: 28,
+    versionName: '1.10.0',
+    versionCode: 29,
     primaryAbi: 'arm64-v8a',
     is64Bit: true,
   });
@@ -345,13 +376,13 @@ function MainApp() {
     title?: string;
   }>({ type: 'other' });
   const playbackContextRef = useRef(playbackContext);
-  playbackContextRef.current = playbackContext;
+  useLayoutEffect(() => { playbackContextRef.current = playbackContext; }, [playbackContext]);
   const lastHistoryRecordRef = useRef<{ uri: string; ts: number }>({ uri: '', ts: 0 });
   const optimisticPlayLockUntilRef = useRef<number>(0);
 
   const recordHistoryTrack = useCallback(
     (track: Track | null | undefined, ctxOverride?: { type: 'playlist' | 'artist' | 'other'; title?: string }) => {
-      if (!track) return;
+      if (!track || AppState.currentState !== "active") return;
       const now = Date.now();
       const key = track.onlineVideoId || track.audioUri;
       if (
@@ -378,16 +409,16 @@ function MainApp() {
     []
   );
 
-  // Navigation & UI state
-  const [homeTab, setHomeTab] = useState<'albums' | 'songs' | 'artists' | 'explore' | 'ytm'>('albums');
+  // Navigation & UI state (Home is the default landing tab)
+  const [homeTab, setHomeTab] = useState<'albums' | 'songs' | 'artists' | 'explore' | 'ytm'>('explore');
   const [viewingAlbumId, setViewingAlbumId] = useState<string | null>(null);
   const [viewingFavorites, setViewingFavorites] = useState(false);
   const [albumScrollAnchorTick, setAlbumScrollAnchorTick] = useState(0);
   const [albumSearchOpen, setAlbumSearchOpen] = useState(false);
   const [albumSelectedTracks, setAlbumSelectedTracks] = useState<Track[]>([]);
   const [albumSelectMode, setAlbumSelectMode] = useState(false);
-  const [appForeground, setAppForeground] = useState(true);
-  const selectionBarAnim = useRef(new Animated.Value(0)).current;
+  const [appForeground, setAppForeground] = useState(AppState.currentState === 'active');
+  const selectionBarAnim = useMemo(() => new Animated.Value(0), []);
   const [albumSelectionResetTick, setAlbumSelectionResetTick] = useState(0);
   const [batchPlaylistPickerOpen, setBatchPlaylistPickerOpen] = useState(false);
   const [batchShareSheetOpen, setBatchShareSheetOpen] = useState(false);
@@ -422,11 +453,11 @@ function MainApp() {
   const [onlineDownloadItem, setOnlineDownloadItem] = useState<YtmExploreItem | null>(null);
   const [exploreHeroCover, setExploreHeroCover] = useState<string | null>(null);
   const [playerOpen, setPlayerOpen] = useState(false);
-  const playerSheetY = useRef(new Animated.Value(SCREEN_H)).current;
+  const playerSheetY = useMemo(() => new Animated.Value(SCREEN_H), []);
   const viewingAlbumIdRef = useRef<string | null>(viewingAlbumId);
   const playerOpenRef = useRef(playerOpen);
-  viewingAlbumIdRef.current = viewingAlbumId;
-  playerOpenRef.current = playerOpen;
+  useLayoutEffect(() => { viewingAlbumIdRef.current = viewingAlbumId; }, [viewingAlbumId]);
+  useLayoutEffect(() => { playerOpenRef.current = playerOpen; }, [playerOpen]);
 
   const openPlayerSheet = useCallback(() => {
     setPlayerOpen(true);
@@ -514,16 +545,14 @@ function MainApp() {
   const tabLayoutsRef = useRef<
     Record<'albums' | 'songs' | 'artists' | 'explore', { x: number; width: number }>
   >({
-    albums: { x: 0, width: 52 },
-    songs: { x: 66, width: 62 },
-    artists: { x: 142, width: 68 },
-    explore: { x: 224, width: 62 },
+    explore: { x: 0, width: 44 },
+    albums: { x: 58, width: 62 },
+    songs: { x: 134, width: 58 },
+    artists: { x: 206, width: 64 },
   });
-  const indicatorX = useRef(new Animated.Value(0)).current;
-  const indicatorW = useRef(new Animated.Value(52)).current;
-  const indicatorOp = useRef(new Animated.Value(1)).current;
-  const tabContentOp = useRef(new Animated.Value(1)).current;
-  const tabContentX = useRef(new Animated.Value(0)).current;
+  const indicatorX = useMemo(() => new Animated.Value(0), []);
+  const indicatorW = useMemo(() => new Animated.Value(44), []);
+  const indicatorOp = useMemo(() => new Animated.Value(1), []);
 
   const animateTabIndicator = useCallback(
     (tab: 'albums' | 'songs' | 'artists' | 'explore' | 'ytm', instant = false) => {
@@ -569,27 +598,24 @@ function MainApp() {
   );
 
   const HOME_SWIPE_TABS = useMemo(
-    () => ['albums', 'songs', 'artists', 'explore'] as const,
+    () => ['explore', 'albums', 'songs', 'artists'] as const,
     []
   );
   const homePagerRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const homeTabRef = useRef(homeTab);
-  homeTabRef.current = homeTab;
+  useLayoutEffect(() => { homeTabRef.current = homeTab; }, [homeTab]);
   const isManualPagerDragRef = useRef(false);
-  // Fast cold start: Frame 1 mounts ONLY the active tab (Álbuns); neighbor tabs mount silently right after first paint!
+  // Fast cold start: Frame 1 mounts ONLY the active tab (Home); neighbor tabs mount silently right after first paint!
   const [pagerNeighborsMounted, setPagerNeighborsMounted] = useState(false);
 
   useEffect(() => {
     if (pagerNeighborsMounted) return;
-    if (homeTab !== 'albums') {
-      setPagerNeighborsMounted(true);
-      return;
-    }
+
     let cancelled = false;
     const raf = requestAnimationFrame(() => {
       const timer = setTimeout(() => {
         if (!cancelled) setPagerNeighborsMounted(true);
-      }, 140);
+      }, homeTab === 'explore' ? 140 : 0);
       return () => clearTimeout(timer);
     });
     return () => {
@@ -714,24 +740,18 @@ function MainApp() {
 
   // Downloader state (global & per-album)
   const [ytmUrl, setYtmUrl] = useState('');
+  const onlineImport = !ytmUrl.trim() || isCollection(ytmUrl.trim());
   const [ytmPlaylistName, setYtmPlaylistName] = useState('');
   const [isDownloading, setIsDownloading] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState<DownloadProgressEvent | null>(null);
   const [ytmStatusMsg, setYtmStatusMsg] = useState('');
 
-  // Playback Queue state
-  const [queue, setQueue] = useState<Track[]>([]);
-  const [queueIndex, setQueueIndex] = useState<number>(-1);
-  const [activeAlbumId, setActiveAlbumId] = useState<string | null>(null);
-  const [accentRgb, setAccentRgb] = useState<[number, number, number]>([215, 85, 55]);
-  const [mirrorRgb, setMirrorRgb] = useState<[number, number, number]>([210, 215, 225]);
-  const [viewingAlbumMirrorRgb, setViewingAlbumMirrorRgb] = useState<[number, number, number] | null>(null);
-  const [viewingAlbumAccentRgb, setViewingAlbumAccentRgb] = useState<[number, number, number] | null>(null);
+  const [lastAccent, setAccentRgb] = useState<[number, number, number]>([215, 85, 55]);
+  const [lastMirror, setMirrorRgb] = useState<[number, number, number]>([210, 215, 225]);
+  const [heroColors, setHeroColors] = useState<{uri:string;accent:[number,number,number];mirror:[number,number,number]}>();
   const [deviceVolume, setDeviceVolume] = useState<number>(0.75);
   const originalQueueRef = useRef<Track[]>([]);
-  const colorCacheRef = useRef<Map<string, { accent: [number, number, number]; mirror: [number, number, number] }>>(
-    new Map()
-  );
+  const colorCache = useMemo(() => new Map<string, { accent: [number, number, number]; mirror: [number, number, number] }>(), []);
 
   const fisherYates = <T,>(arr: T[]): T[] => {
     const copy = [...arr];
@@ -756,12 +776,12 @@ function MainApp() {
   const playbackDurRef = useRef(0);
   const lockScreenActiveRef = useRef(false);
   const nativeQueueSigRef = useRef('');
-  const onlineContextRef = useRef<{ songs: YtmExploreItem[]; index: number } | null>(null);
-  const onlineAutoAdvanceKeyRef = useRef<string>('');
-  const playOnlineTrackRef = useRef<((item: YtmExploreItem, listContext?: YtmExploreItem[]) => void) | null>(null);
+  // A mixed queue holds stable catalog IDs. Only its current source is resolved in Media3.
+  const mixed = useRef(false);
+  const playIndexRef = useRef<(tracks: Track[], index: number, album: string | null) => void>(()=>{});
+  const onlineAutoAdvanceKeyRef = useRef('');
   const shuffledPoolRef = useRef<Track[]>([]);
   const queueHydrateSeqRef = useRef(0);
-  const artistsCacheRef = useRef<ArtistGroup[]>([]);
 
   // True Dual-Player Equal-Power Crossfade state (Track A fades OUT while Track B fades IN simultaneously!)
   const fadeTailPlayerRef = useRef<AudioPlayer | null>(null);
@@ -783,7 +803,7 @@ function MainApp() {
       fadeTailPlayerRef.current = null;
     }
     try {
-      playlist.volume = 1.0;
+      configurePlayer(playlist, { volume: 1.0 });
     } catch {}
   }, [playlist]);
 
@@ -831,9 +851,9 @@ function MainApp() {
       }
 
       try {
-        playlist.volume = 0.0;
+        configurePlayer(playlist, { volume: 0.0 });
         playlist.skipTo(targetIndex);
-        playlist.playbackRate = speed;
+        configurePlayer(playlist, { playbackRate: speed });
         playlist.play();
       } catch {
         cancelCrossfade();
@@ -849,7 +869,7 @@ function MainApp() {
         const inVol = Math.sin(p * Math.PI * 0.5);
         const outVol = Math.cos(p * Math.PI * 0.5);
         try {
-          playlist.volume = Math.max(0, Math.min(1, inVol));
+          configurePlayer(playlist, { volume: Math.max(0, Math.min(1, inVol)) });
         } catch {}
         if (fadeTailPlayerRef.current) {
           try {
@@ -876,6 +896,9 @@ function MainApp() {
     () => albums.find((a) => a.id === activeAlbumId) || null,
     [albums, activeAlbumId]
   );
+  const currentColors = colorCache.get(currentTrack?.coverUri || activeAlbum?.coverUri || '');
+  const accentRgb = currentColors?.accent || lastAccent;
+  const mirrorRgb = currentColors?.mirror || lastMirror;
   const viewingAlbum = useMemo(
     () => albums.find((a) => a.id === viewingAlbumId) || null,
     [albums, viewingAlbumId]
@@ -915,14 +938,13 @@ function MainApp() {
 
   const duplicateGroups = useMemo(() => {
     if (!settingsOpen || allUniqueTracks.length < 2) return [];
-    return findDuplicateTrackGroups(allUniqueTracks, albums);
-  }, [settingsOpen, allUniqueTracks, albums, lang]);
+    return findDuplicateTrackGroups(allUniqueTracks.filter(t=>!t.isOnline), albums);
+  }, [settingsOpen, allUniqueTracks, albums]);
 
   // Pre-compute lightweight O(N) Artists directory once data loads (NOT on button tap!)
   // That way tapping "Cantores" or "Configurações" does ZERO computation and opens in <16ms!
   const allArtists = useMemo(() => {
-    if (!ready || allUniqueTracks.length === 0) return artistsCacheRef.current;
-    const t0 = Date.now();
+    if (!ready || allUniqueTracks.length === 0) return [];
     const built = buildArtistsDirectory(allUniqueTracks, {
       customPhotos: settings.customArtistPhotos,
       ytPhotos: settings.ytArtistPhotos,
@@ -930,8 +952,6 @@ function MainApp() {
       aliases: settings.artistAliases,
       customNames: settings.artistCustomNames,
     });
-    recordPerfEvent('artists', 'Lista de Cantores', Date.now() - t0, `${built.length} cantores`);
-    artistsCacheRef.current = built;
     return built;
   }, [
     ready,
@@ -962,7 +982,7 @@ function MainApp() {
 
   // Lazily fetch official YouTube Music artist profile photos in background when viewing Cantores online
   useEffect(() => {
-    if (!ready || settings.fetchYoutubeArtistPhotos === false) return;
+    if (!appForeground || !ready || settings.fetchYoutubeArtistPhotos === false) return;
     if (homeTab !== 'artists' && !viewingArtistKey) return;
 
     const customMap = settings.customArtistPhotos || {};
@@ -1013,6 +1033,7 @@ function MainApp() {
     };
   }, [
     ready,
+    appForeground,
     homeTab,
     viewingArtistKey,
     viewingArtist,
@@ -1022,22 +1043,8 @@ function MainApp() {
     settings.ytArtistPhotos,
   ]);
 
-  // Refs for stable callbacks
-  const albumsRef = useRef(albums);
-  const libraryTracksRef = useRef<Track[]>(libraryTracks);
-  const queueRef = useRef(queue);
-  const queueIndexRef = useRef(queueIndex);
-  const settingsRef = useRef(settings);
-  const activeAlbumIdRef = useRef(activeAlbumId);
   const allArtistsRef = useRef<ArtistGroup[]>(allArtists);
-  albumsRef.current = albums;
-  libraryTracksRef.current = libraryTracks;
-  queueRef.current = queue;
-  queueIndexRef.current = queueIndex;
-  settingsRef.current = settings;
-  activeAlbumIdRef.current = activeAlbumId;
-  allArtistsRef.current = allArtists;
-
+  useLayoutEffect(() => { allArtistsRef.current = allArtists; }, [allArtists]);
   // Load native app version & listen for in-app GitHub update download progress
   useEffect(() => {
     let mounted = true;
@@ -1068,14 +1075,16 @@ function MainApp() {
     };
   }, []);
 
+  const updateChecked = useRef(false);
   // Silent startup GitHub Release check (runs ~2s after boot so cold start stays instant!)
   useEffect(() => {
     if (!ready) return;
-    if (settingsRef.current.autoUpdateCheckDisabled) return;
+    if (!appForeground || updateChecked.current || settingsRef.current.autoUpdateCheckDisabled) return;
     let cancelled = false;
     const timer = setTimeout(async () => {
       try {
         const info = await checkForGitHubUpdate();
+        updateChecked.current = true;
         if (cancelled) return;
         setAvailableUpdate(info);
         if (info.hasUpdate) {
@@ -1099,7 +1108,7 @@ function MainApp() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [ready]);
+  }, [ready, appForeground]);
 
   const handleCheckUpdateManual = useCallback(async () => {
     if (updateCheckBusy || updateDownloadPct !== null) return;
@@ -1345,7 +1354,7 @@ function MainApp() {
       if (nextState === 'active') {
         // Re-enable BlurView on the next frame after Surface restoration so HWUI RenderEffect never blurs the whole screen!
         requestAnimationFrame(() => {
-          if (mounted) setAppForeground(true);
+          if (mounted && AppState.currentState === "active") setAppForeground(true);
         });
       } else {
         setAppForeground(false);
@@ -1373,6 +1382,17 @@ function MainApp() {
           .catch(() => {});
       }
     });
+    return () => {
+      mounted = false;
+      unsubQueue();
+      unsubDone();
+      appStateSub.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!appForeground) return;
+    let mounted = true;
     getDeviceVolume().then((v) => {
       if (mounted) setDeviceVolume(v);
     });
@@ -1382,18 +1402,20 @@ function MainApp() {
 
     return () => {
       mounted = false;
-      unsubQueue();
-      unsubDone();
-      appStateSub.remove();
       unsubVol();
     };
-  }, []);
+  }, [appForeground]);
 
   // Debounced album persistence so track changes NEVER block JS thread with full JSON serialization!
   const saveAlbumsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     if (!ready) return;
     if (saveAlbumsTimerRef.current) clearTimeout(saveAlbumsTimerRef.current);
+    if (!appForeground) {
+      saveAlbums(albums);
+      saveLibraryTracks(libraryTracks);
+      return;
+    }
     saveAlbumsTimerRef.current = setTimeout(() => {
       saveAlbums(albums);
       saveLibraryTracks(libraryTracks);
@@ -1401,7 +1423,7 @@ function MainApp() {
     return () => {
       if (saveAlbumsTimerRef.current) clearTimeout(saveAlbumsTimerRef.current);
     };
-  }, [albums, libraryTracks, ready]);
+  }, [albums, libraryTracks, ready, appForeground]);
 
   useEffect(() => {
     if (ready) saveSettings(settings);
@@ -1449,7 +1471,7 @@ function MainApp() {
 
       // Safety reconciliation: if native ExoPlayer advanced track while backgrounded/locked and trackChanged was coalesced
       if (
-        typeof s.currentIndex === 'number' &&
+        !mixed.current && typeof s.currentIndex === 'number' &&
         s.currentIndex !== queueIndexRef.current &&
         s.currentIndex >= 0 &&
         s.currentIndex < queueRef.current.length &&
@@ -1483,32 +1505,18 @@ function MainApp() {
         optimisticPlayLockUntilRef.current = 0;
       }
 
-      // Auto-advance cleanly on single-item online streaming queue without mutating active Media3 timeline
-      const qCur = queueRef.current;
-      const idxCur = queueIndexRef.current;
-      const curTrackLive = idxCur >= 0 && idxCur < qCur.length ? qCur[idxCur] : null;
-      if (
-        curTrackLive?.isOnline &&
-        qCur.length === 1 &&
-        !playingNow &&
-        s.duration > 3 &&
-        s.currentTime >= s.duration - 0.35 &&
-        settingsRef.current.repeatMode !== 'one'
-      ) {
-        const ctx = onlineContextRef.current;
-        if (ctx && ctx.songs.length > 1) {
-          const nextOnlineIdx =
-            ctx.index + 1 < ctx.songs.length
-              ? ctx.index + 1
-              : settingsRef.current.repeatMode === 'all'
-                ? 0
-                : -1;
-          const advKey = `${curTrackLive.id}->${nextOnlineIdx}`;
-          if (nextOnlineIdx >= 0 && onlineAutoAdvanceKeyRef.current !== advKey) {
-            onlineAutoAdvanceKeyRef.current = advKey;
-            playOnlineTrackRef.current?.(ctx.songs[nextOnlineIdx], ctx.songs);
+      if (mixed.current) {
+        const list = queueRef.current, idx = queueIndexRef.current;
+        if (playingNow) onlineAutoAdvanceKeyRef.current = '';
+        if (!playingNow && s.duration > 3 && s.currentTime >= s.duration - 0.35 &&
+            settingsRef.current.repeatMode !== 'one' && !onlineAutoAdvanceKeyRef.current) {
+          const next = idx + 1 < list.length ? idx + 1 : settingsRef.current.repeatMode === 'all' ? 0 : -1;
+          if (next >= 0) {
+            onlineAutoAdvanceKeyRef.current = 'advancing';
+            playIndexRef.current(list,next,activeAlbumIdRef.current);
           }
         }
+        return;
       }
 
       // Trigger real overlapping crossfade when approaching track end!
@@ -1549,7 +1557,7 @@ function MainApp() {
   // Apply playback speed & native ExoPlayer loop mode
   useEffect(() => {
     try {
-      playlist.playbackRate = settings.playbackSpeed;
+      configurePlayer(playlist, { playbackRate: settings.playbackSpeed });
     } catch {
       // ignore if not loaded yet
     }
@@ -1557,16 +1565,15 @@ function MainApp() {
 
   useEffect(() => {
     try {
-      playlist.loop =
-        settings.repeatMode === 'one'
+      configurePlayer(playlist, { loop: settings.repeatMode === 'one'
           ? 'single'
-          : settings.repeatMode === 'all'
+          : settings.repeatMode === 'all' && !mixed.current
           ? 'all'
-          : 'none';
+          : 'none' });
     } catch {
       // ignore
     }
-  }, [settings.repeatMode, playlist]);
+  }, [settings.repeatMode, playlist, queue]);
 
   // Helper: smoothly hydrate remaining tracks in small non-blocking chunks of 10 (never freezes 120Hz!)
   const appendQueueChunked = useCallback(
@@ -1623,6 +1630,7 @@ function MainApp() {
   // Listen to native ExoPlayer track changes (when user taps ⏮ / ⏭ on Samsung lock screen, Buds, or track finishes in background!)
   useEffect(() => {
     const sub = playlist.addListener('trackChanged', ({ currentIndex }) => {
+      if (mixed.current) return;
       crossfadedTrackKeyRef.current = '';
       const q = queueRef.current;
       if (currentIndex >= 0 && currentIndex < q.length) {
@@ -1649,23 +1657,22 @@ function MainApp() {
       }
     });
     return () => sub.remove();
-  }, [playlist, refillQueueIfNeeded, pushLockScreenMetadata]);
+  }, [playlist, refillQueueIfNeeded, pushLockScreenMetadata,recordHistoryTrack]);
 
   // Instant color lookup + background pre-processing (audio preload + cover prefetch + palette pre-extraction for next & prev tracks!)
   useEffect(() => {
+    if (!appForeground) return;
     const uri = currentTrack?.coverUri || activeAlbum?.coverUri;
     let cancelled = false;
 
     if (uri) {
-      const cached = colorCacheRef.current.get(uri);
+      const cached = colorCache.get(uri);
       if (cached) {
-        setAccentRgb(cached.accent);
-        setMirrorRgb(cached.mirror);
         recordPerfEvent('colors', 'Cores da capa', 0, 'cache');
       } else {
         const t0 = Date.now();
         extractCoverColors(uri).then((res) => {
-          colorCacheRef.current.set(uri, res);
+          colorCache.set(uri, res);
           recordPerfEvent('colors', 'Cores da capa', Date.now() - t0, 'nativo');
           if (cancelled) return;
           setAccentRgb(res.accent);
@@ -1689,14 +1696,16 @@ function MainApp() {
           const tr = queue[idx];
           if (!tr) continue;
           try {
-            preload({ uri: normalizeFileUri(tr.audioUri), name: tr.title });
+            if (tr.isOnline) {
+              if (idx === queueIndex+1 && tr.onlineVideoId) ytmPrefetchStreamUrl(tr.onlineVideoId).catch(()=>{});
+            } else preload({ uri: normalizeFileUri(tr.audioUri), name: tr.title });
           } catch {}
           if (tr.coverUri) {
             Image.prefetch(tr.coverUri).catch(() => {});
-            if (!colorCacheRef.current.has(tr.coverUri)) {
+            if (!colorCache.has(tr.coverUri)) {
               const cover = tr.coverUri;
               extractCoverColors(cover)
-                .then((res) => colorCacheRef.current.set(cover, res))
+                .then((res) => colorCache.set(cover, res))
                 .catch(() => {});
             }
           }
@@ -1708,7 +1717,7 @@ function MainApp() {
       cancelled = true;
       if (prefetchTimer) clearTimeout(prefetchTimer);
     };
-  }, [currentTrack?.coverUri, activeAlbum?.coverUri, queue, queueIndex]);
+  }, [currentTrack?.coverUri, activeAlbum?.coverUri, queue, queueIndex, appForeground,colorCache]);
 
   // Extract the open album, artist release, artist, or online collection's OWN cover light so the screen glows with its cover!
   const effectiveViewingAlbum = viewingArtistRelease || viewingAlbum;
@@ -1719,29 +1728,19 @@ function MainApp() {
       : homeTab === 'explore'
         ? exploreHeroCover || undefined
         : undefined;
+  const heroPalette = viewingHeroCover ? colorCache.get(viewingHeroCover) ||
+    (heroColors?.uri===viewingHeroCover ? heroColors : undefined) : undefined;
+  const viewingAlbumMirrorRgb = heroPalette?.mirror || null;
+  const viewingAlbumAccentRgb = heroPalette?.accent || null;
   useEffect(() => {
-    if (!viewingHeroCover) {
-      setViewingAlbumMirrorRgb(null);
-      setViewingAlbumAccentRgb(null);
-      return;
-    }
-    const cached = colorCacheRef.current.get(viewingHeroCover);
-    if (cached) {
-      setViewingAlbumAccentRgb(cached.accent);
-      setViewingAlbumMirrorRgb(cached.mirror);
-      return;
-    }
+    if (!appForeground || !viewingHeroCover || heroPalette) return;
     let cancelled = false;
-    extractCoverColors(viewingHeroCover).then((res) => {
-      colorCacheRef.current.set(viewingHeroCover, res);
-      if (cancelled) return;
-      setViewingAlbumAccentRgb(res.accent);
-      setViewingAlbumMirrorRgb(res.mirror);
+    extractCoverColors(viewingHeroCover).then(res => {
+      colorCache.set(viewingHeroCover,res);
+      if (!cancelled) setHeroColors({uri:viewingHeroCover,...res});
     });
-    return () => {
-      cancelled = true;
-    };
-  }, [viewingHeroCover]);
+    return () => { cancelled=true; };
+  }, [viewingHeroCover,heroPalette,appForeground,colorCache]);
 
   // Update Samsung One UI lock screen / Now Bar / Notification with real ⏮ ⏸ ⏭ controls
   // Immediate when already active (never throttled in background!); tiny 120ms defer only for initial activation after timeline rebuild
@@ -1758,16 +1757,45 @@ function MainApp() {
   }, [currentTrack, activeAlbum?.title, settings.lockScreenControls, pushLockScreenMetadata]);
 
   const loadAndPlayIndex = useCallback(
-    (targetQueue: Track[], index: number, albumId: string | null) => {
+    async (targetQueue: Track[], index: number, albumId: string | null) => {
       if (index < 0 || index >= targetQueue.length) return;
       const t0 = Date.now();
       cancelCrossfade();
       crossfadedTrackKeyRef.current = '';
-      const track = targetQueue[index];
-      if (!track.isOnline) {
-        onlineContextRef.current = null;
-        onlineAutoAdvanceKeyRef.current = '';
+      let track = targetQueue[index];
+      if (track.isOnline) {
+        const latest = albumsRef.current.find(a=>a.id===albumId)?.tracks.find(t=>t.id===track.id);
+        if (latest && !latest.isOnline) {
+          track = latest;
+          targetQueue = targetQueue.map((item,i)=>i===index?track:item);
+        }
       }
+      const request = ++onlinePrefetchSeqRef.current;
+      const managed = targetQueue.some(item => item.isOnline);
+      let source = track.audioUri;
+      if (track.isOnline) {
+        setLoadingOnlineVideoId(track.onlineVideoId || track.id);
+        try {
+          const videoId = await videoFor(track);
+          if (request !== onlinePrefetchSeqRef.current) return;
+          const meta = await ytmResolveStreamWithMeta(videoId);
+          if (request !== onlinePrefetchSeqRef.current) return;
+          source = meta.url;
+          track = {...track,onlineVideoId:videoId,youtubeUrl:watch(videoId)};
+          targetQueue = targetQueue.map((item,i)=>i===index ? track : item);
+          recordPerfEvent('online',track.title, Date.now()-t0,meta.source);
+        } catch (error) {
+          if (request === onlinePrefetchSeqRef.current) {
+            diagnostic('stream',error);
+            Alert.alert(l('Online playback error','Erro ao reproduzir online'),String(error));
+          }
+          return;
+        } finally {
+          if (request === onlinePrefetchSeqRef.current) setLoadingOnlineVideoId(null);
+        }
+      } else setLoadingOnlineVideoId(null);
+      mixed.current = managed;
+      if (managed) onlineAutoAdvanceKeyRef.current = 'starting';
 
       // Smart large-queue slicing: put at most 30 tracks ahead immediately (first 10 sync + next 20 chunked),
       // keeping the rest in shuffledPoolRef to auto-refill whenever < 30 tracks remain ahead!
@@ -1775,7 +1803,7 @@ function MainApp() {
       const windowEnd = Math.min(targetQueue.length, Math.max(30, index + 30));
       const activeSlice = targetQueue.slice(0, windowEnd);
       const deferredTail = targetQueue.slice(windowEnd);
-      shuffledPoolRef.current = deferredTail;
+      shuffledPoolRef.current = managed ? [] : deferredTail;
 
       const sig = activeSlice.map((t) => t.audioUri).join('|');
       const needsRebuild = sig !== nativeQueueSigRef.current || playlist.trackCount !== activeSlice.length;
@@ -1797,6 +1825,7 @@ function MainApp() {
           )
         );
       }
+      diagnostic('player', track.isOnline ? 'stream' : 'local');
       recordHistoryTrack(track);
       // Optimistic 0ms Play UI state right on launch
       optimisticPlayLockUntilRef.current = Date.now() + 900;
@@ -1804,6 +1833,23 @@ function MainApp() {
       setIsPlaying(true);
 
       try {
+        if (managed) {
+          if (lockScreenActiveRef.current) {
+            playlist.clearLockScreenControls();
+            lockScreenActiveRef.current = false;
+          }
+          nativeQueueSigRef.current = '';
+          playlist.clear();
+          playlist.add({uri:normalizeFileUri(source),name:track.title});
+          configurePlayer(playlist, { loop: settingsRef.current.repeatMode === 'one' ? 'single' : 'none' });
+          configurePlayer(playlist, { playbackRate: settingsRef.current.playbackSpeed });
+          queueRef.current=targetQueue;
+          queueIndexRef.current=index;
+          setQueue(targetQueue);
+          setQueueIndex(index);
+          playlist.play();
+          return;
+        }
         if (needsRebuild) {
           // Guard Media3 MediaController against stale timeline count when expanding from e.g. 1 online track -> album track #N
           if (lockScreenActiveRef.current && index >= playlist.trackCount) {
@@ -1833,15 +1879,49 @@ function MainApp() {
           setQueueIndex(index);
         }
         playlist.skipTo(index);
-        playlist.playbackRate = settingsRef.current.playbackSpeed;
+        configurePlayer(playlist, { playbackRate: settingsRef.current.playbackSpeed });
         playlist.play();
         recordPerfEvent('transition', track.title, Date.now() - t0, `${Math.min(activeSlice.length, index + 10)} sync`);
       } catch (e) {
+        diagnostic('player', e);
         Alert.alert(l('Playback error', 'Erro ao reproduzir'), String(e));
       }
     },
-    [cancelCrossfade, playlist, appendQueueChunked]
+    [cancelCrossfade, playlist, appendQueueChunked,l,recordHistoryTrack]
   );
+
+  useLayoutEffect(() => { playIndexRef.current = loadAndPlayIndex; }, [loadAndPlayIndex]);
+
+  const enqueue = useCallback((track: Track, end=false) => {
+    const idx = queueIndexRef.current;
+    if (idx < 0 || !queueRef.current.length) {
+      originalQueueRef.current = [track];
+      return void loadAndPlayIndex([track],0,null);
+    }
+    const list = [...queueRef.current, ...shuffledPoolRef.current];
+    const at = end ? list.length : idx + 1;
+    list.splice(at,0,track);
+    if (mixed.current || track.isOnline) {
+      if (!mixed.current) {
+        ++queueHydrateSeqRef.current;
+        mixed.current = true;
+        for (let i=playlist.trackCount-1;i>=0;i--) if(i!==idx) playlist.remove(i);
+        configurePlayer(playlist, { loop: settingsRef.current.repeatMode === 'one' ? 'single' : 'none' });
+      }
+      nativeQueueSigRef.current = '';
+      shuffledPoolRef.current = [];
+      setQueue(list);
+    } else if (end && shuffledPoolRef.current.length) {
+      shuffledPoolRef.current.push(track);
+    } else {
+      const next = [...queueRef.current];
+      next.splice(at,0,track);
+      playlist.insert({uri:normalizeFileUri(track.audioUri), name:track.title},at);
+      setQueue(next);
+      nativeQueueSigRef.current = next.map(t=>t.audioUri).join('|');
+    }
+    originalQueueRef.current = list;
+  },[loadAndPlayIndex,playlist]);
 
   const handleNext = useCallback(() => {
     const t0 = Date.now();
@@ -1850,17 +1930,9 @@ function MainApp() {
     if (q.length === 0) return;
 
     const cur = idx >= 0 && idx < q.length ? q[idx] : null;
-    if (cur?.isOnline && q.length === 1 && onlineContextRef.current) {
-      const ctx = onlineContextRef.current;
-      const nextOnlineIdx =
-        ctx.index + 1 < ctx.songs.length
-          ? ctx.index + 1
-          : settingsRef.current.repeatMode === 'all' && ctx.songs.length > 1
-            ? 0
-            : -1;
-      if (nextOnlineIdx >= 0) {
-        playOnlineTrackRef.current?.(ctx.songs[nextOnlineIdx], ctx.songs);
-      }
+    if (mixed.current) {
+      const next = idx+1<q.length ? idx+1 : settingsRef.current.repeatMode === 'all' ? 0 : -1;
+      if (next>=0) playIndexRef.current(q,next,activeAlbumIdRef.current);
       return;
     }
 
@@ -1902,6 +1974,13 @@ function MainApp() {
 
     settingsRef.current = { ...settingsRef.current, shuffle: turningOn };
     setSettings((s) => ({ ...s, shuffle: turningOn }));
+
+    if (mixed.current && curTrack) {
+      const order = turningOn ? [curTrack,...fisherYates(curQ.filter((_,i)=>i!==curIdx))] : originalQueueRef.current;
+      setQueue(order);
+      setQueueIndex(Math.max(0,order.findIndex(item=>item.id===curTrack.id)));
+      return;
+    }
 
     // Combine active queue + deferred pool so shuffle covers 100% of the album without duplicates
     const fullAvailable = [...curQ, ...shuffledPoolRef.current];
@@ -1981,24 +2060,10 @@ function MainApp() {
     const idx = queueIndexRef.current;
     if (q.length === 0) return;
 
-    const cur = idx >= 0 && idx < q.length ? q[idx] : null;
-    if (cur?.isOnline && q.length === 1 && onlineContextRef.current) {
-      if (playbackPosRef.current > 4) {
-        playlist.seekTo(0).catch(() => {});
-        return;
-      }
-      const ctx = onlineContextRef.current;
-      const prevOnlineIdx =
-        ctx.index > 0
-          ? ctx.index - 1
-          : settingsRef.current.repeatMode === 'all' && ctx.songs.length > 1
-            ? ctx.songs.length - 1
-            : -1;
-      if (prevOnlineIdx >= 0) {
-        playOnlineTrackRef.current?.(ctx.songs[prevOnlineIdx], ctx.songs);
-      } else {
-        playlist.seekTo(0).catch(() => {});
-      }
+    if (mixed.current) {
+      const prev = idx>0 ? idx-1 : settingsRef.current.repeatMode === 'all' ? q.length-1 : -1;
+      if (playbackPosRef.current > 4 || prev<0) playlist.seekTo(0).catch(()=>{});
+      else playIndexRef.current(q,prev,activeAlbumIdRef.current);
       return;
     }
 
@@ -2113,32 +2178,8 @@ function MainApp() {
         loadAndPlayIndex([startTrack], 0, album.id);
         return;
       }
-      if (mode === 'append_end' && curQ.length > 0) {
-        const nextQ = [...curQ];
-        const exists = curSettings.noDuplicates && nextQ.some((t) => t.audioUri === startTrack.audioUri);
-        if (!exists) {
-          nextQ.push(startTrack);
-          try {
-            playlist.add({ uri: normalizeFileUri(startTrack.audioUri), name: startTrack.title });
-            nativeQueueSigRef.current = nextQ.map((t) => t.audioUri).join('|');
-          } catch {
-            nativeQueueSigRef.current = '';
-          }
-          setQueue(nextQ);
-        }
-        return;
-      }
-      if (mode === 'play_next' && curQ.length > 0 && curIdx >= 0) {
-        const insertAt = curIdx + 1;
-        const nextQ = [...curQ];
-        nextQ.splice(insertAt, 0, startTrack);
-        try {
-          playlist.insert({ uri: normalizeFileUri(startTrack.audioUri), name: startTrack.title }, insertAt);
-          nativeQueueSigRef.current = nextQ.map((t) => t.audioUri).join('|');
-        } catch {
-          nativeQueueSigRef.current = '';
-        }
-        setQueue(nextQ);
+      if ((mode === 'append_end' || mode === 'play_next') && curQ.length && curIdx>=0) {
+        if (mode !== 'append_end' || !curSettings.noDuplicates || !curQ.some(t=>t.id===startTrack.id)) enqueue(startTrack,mode==='append_end');
         return;
       }
 
@@ -2149,7 +2190,7 @@ function MainApp() {
       );
       loadAndPlayIndex(ordered, index, album.id);
     },
-    [buildQueueOrder, loadAndPlayIndex, playlist]
+    [buildQueueOrder, loadAndPlayIndex, enqueue, viewingArtistRelease, l]
   );
 
   const resumeAlbum = useCallback(
@@ -2168,7 +2209,7 @@ function MainApp() {
   const serializeAlbumExistingTracks = (album?: Album | null): string => {
     if (!album || album.tracks.length === 0) return '';
     try {
-      const compact = album.tracks.map((t) => {
+      const compact = album.tracks.filter(t=>!t.isOnline).map((t) => {
         const cleanPath = (t.audioUri || '').replace(/^file:\/\//, '');
         const rawFile = cleanPath.split('/').pop() || '';
         let decoded = rawFile;
@@ -2187,11 +2228,36 @@ function MainApp() {
     }
   };
 
+  const saveOnline = useCallback(async (url:string,name?:string,into?:string,detail?:YtmCollectionDetail,open=false) => {
+    try {
+      showToast(t('loadCollection'));
+      const album = await collection(url,name,detail);
+      const existing = albumsRef.current.find(a=>a.id===album.id || a.sourceUrl===album.sourceUrl);
+      setAlbums(prev=>mergeOnline(prev,album,libraryTracksRef.current,into));
+      if (open) {
+        setYtmUrl('');
+        setYtmPlaylistName('');
+        switchHomeTab('albums');
+        setViewingAlbumId(existing?.id || album.id);
+      }
+      if (/spotify\.com\/.*playlist|spotify:playlist:/i.test(url) && album.tracks.length >= 100) {
+        showToast(t('spotifyCapNote'), 4200);
+      } else {
+        showToast(t('savedOnline'));
+      }
+    } catch (error) {
+      diagnostic('collection',error);
+      if (into) throw Error(t('importFailed'));
+      Alert.alert(t('importFailed'));
+    }
+  },[showToast,t,switchHomeTab]);
+
   // Download link directly into an existing playlist (supports queueing — NO auto-play!)
   const handleDownloadLinkIntoAlbum = useCallback(
     async (url: string, albumId: string, singleOnly: boolean) => {
       const target = albumsRef.current.find((a) => a.id === albumId);
       if (!target) return;
+      if (isCollection(url)) return saveOnline(url,undefined,albumId);
 
       setIsDownloading(true);
       try {
@@ -2220,7 +2286,7 @@ function MainApp() {
         }));
 
         setAlbums((prev) =>
-          prev.map((a) => {
+          linkLocal(prev,newTracks).map((a) => {
             if (a.id !== albumId) return a;
             const existing = new Set(a.tracks.map((t) => t.audioUri));
             const merged = [...a.tracks];
@@ -2243,13 +2309,14 @@ function MainApp() {
         }
       }
     },
-    []
+    [saveOnline]
   );
 
   // Global Downloader tab: download/queue full playlist/track into new or named album (NO auto-play!)
   const handleGlobalDownload = async () => {
     const cleanUrl = ytmUrl.trim();
     if (!cleanUrl) return;
+    if (isCollection(cleanUrl)) return saveOnline(cleanUrl,ytmPlaylistName,undefined,undefined,true);
     const wasBusy = isDownloading;
     const defaultName =
       ytmPlaylistName.trim() ||
@@ -2296,7 +2363,7 @@ function MainApp() {
           (a) => a.title.toLowerCase() === res.folderName.toLowerCase()
         );
         if (existingIdx >= 0) {
-          const next = [...prev];
+          const next = linkLocal(prev,addedTracks);
           const target = { ...next[existingIdx], tracks: [...next[existingIdx].tracks] };
           const seen = new Set(target.tracks.map((t) => t.audioUri));
           for (const t of addedTracks) {
@@ -2346,6 +2413,7 @@ function MainApp() {
         setLinkPlaylistInput('');
         return;
       }
+      if (album.online && isCollection(url)) return saveOnline(url,album.title,album.id);
       const wasBusy = isDownloading;
       // Persist sourceUrl on album & disk so future updates are 1-tap
       setAlbums((prev) =>
@@ -2391,159 +2459,54 @@ function MainApp() {
         }
       }
     },
-    [isDownloading]
+    [isDownloading,saveOnline, l]
   );
 
   // Phase 3: Stream any online YouTube Music track directly inside Potlyfy's native ExoPlayer (hot worker ~1.5-2.5s!)
-  const handlePlayOnlineTrack = useCallback(
-    async (item: YtmExploreItem, listContext?: YtmExploreItem[]) => {
-      if (!item.videoId) return;
-      const t0 = Date.now();
-      const seq = ++onlinePrefetchSeqRef.current;
-      setLoadingOnlineVideoId(item.videoId);
-      try {
-        const meta = await ytmResolveStreamWithMeta(item.videoId);
-        if (seq !== onlinePrefetchSeqRef.current) return;
-        const streamUrl = meta.url;
-        recordPerfEvent('online', item.title, Date.now() - t0, `${meta.source} (${Math.round(meta.ms)}ms)`);
+  const handlePlayOnlineTrack = useCallback((item:YtmExploreItem, context?:YtmExploreItem[]) => {
+    const songs = (context || []).filter(s=>s.kind==='song' && s.videoId);
+    const list = songs.some(s=>s.videoId===item.videoId) ? songs : [item];
+    const tracks = linkLocal([{id:'stream',title:'',tracks:list.map(onlineTrack)}],libraryTracksRef.current)[0].tracks;
+    const idx = Math.max(0, tracks.findIndex(t=>t.onlineVideoId===item.videoId));
+    setActiveAlbumId(null);
+    setActiveArtistKey(null);
+    playbackContextRef.current = {type:'other'};
+    setPlaybackContext(playbackContextRef.current);
+    originalQueueRef.current = tracks;
+    loadAndPlayIndex(tracks,idx,null);
+  },[loadAndPlayIndex]);
 
-        const firstTrack: Track = {
-          id: `ytm_${item.videoId}`,
-          title: item.title,
-          artist: item.artist || 'YouTube Music',
-          durationSec: item.durationSec || 0,
-          audioUri: streamUrl,
-          coverUri: item.thumbnailUrl || undefined,
-          onlineVideoId: item.videoId,
-          isOnline: true,
-          addedAt: Date.now(),
-        };
+  const [jobs,setJobs] = useState<string[]>([]);
+  const [installPct,setInstallPct] = useState(0);
+  useEffect(()=>{
+    if (!appForeground) return;
+    const update = (q: Awaited<ReturnType<typeof getDownloadQueueState>> | {active: {title:string}|null;pending:{title:string}[]})=>{
+      setJobs([q.active?.title || '', ...q.pending.map(j=>j.title)]);
+    };
+    getDownloadQueueState().then(s=>{update(s);setInstallPct(s.progress);}).catch(()=>{});
+    const removeQueue = subscribeDownloadQueue(update);
+    const removeProgress = subscribeDownloadProgress(ev=>setInstallPct(Math.floor(ev.progress)));
+    return ()=>{removeQueue();removeProgress();};
+  },[appForeground]);
 
-        setActiveAlbumId(null);
-        setActiveArtistKey(null);
-        const onlineCtx = { type: 'other' as const };
-        playbackContextRef.current = onlineCtx;
-        setPlaybackContext(onlineCtx);
-        onlineAutoAdvanceKeyRef.current = '';
-        originalQueueRef.current = [firstTrack];
+  const install = useCallback(async (title:string, tracks:Track[])=>{
+    const pending = tracks.filter(t=>t.isOnline).map(({title,artist,onlineVideoId,spotifyId,coverUri,durationSec})=>
+      ({title,artist,videoId:onlineVideoId,spotifyId,coverUri,durationSec}));
+    if (!pending.length) return;
+    try {
+      const res = await downloadYouTubeUrl('potlyfy://catalog',title,false,settingsRef.current.downloadFormat,JSON.stringify(pending));
+      const files = res.tracks.map(r=>({id:makeTrackId(r.filePath),title:r.title,artist:r.artist,addedAt:Date.now(),
+        audioUri:r.filePath,coverUri:r.coverPath,youtubeUrl:r.youtubeUrl,durationSec:r.durationSec}));
+      setAlbums(prev=>linkLocal(prev,files));
+      if (files.length < pending.length) showToast(t('partialDownload',{count:files.length,total:pending.length}));
+    } catch (error) {
+      diagnostic('download',error);
+      Alert.alert(t('offlineBtn'), String(error));
+    }
+  },[showToast,t]);
 
-        const songs = (listContext || []).filter((s) => s.kind === 'song' && s.videoId);
-        const startIdx = songs.findIndex((s) => s.videoId === item.videoId);
-        onlineContextRef.current = startIdx >= 0 ? { songs, index: startIdx } : null;
-
-        loadAndPlayIndex([firstTrack], 0, null);
-
-        // Warm native streamCache for the next 2 tracks in background (ZERO Media3 timeline mutation!)
-        if (startIdx >= 0 && songs.length > 1) {
-          // Fast silent HTTP/2 prefetch of next 2 tracks in background (~350ms after start, 0% CPU impact!)
-          const nextItems = songs.slice(startIdx + 1, startIdx + 3);
-          setTimeout(() => {
-            if (seq !== onlinePrefetchSeqRef.current) return;
-            (async () => {
-              for (const nxt of nextItems) {
-                if (seq !== onlinePrefetchSeqRef.current || !nxt.videoId) break;
-                try {
-                  await ytmPrefetchStreamUrl(nxt.videoId);
-                } catch {
-                  // ignore individual prefetch failure
-                }
-              }
-            })();
-          }, 350);
-        }
-      } catch (e: any) {
-        Alert.alert(
-          l('Online playback error', 'Erro ao reproduzir online'),
-          e?.message || l('Check your internet connection.', 'Verifique sua conexão com a internet.')
-        );
-      } finally {
-        setLoadingOnlineVideoId((cur) => (cur === item.videoId ? null : cur));
-      }
-    },
-    [loadAndPlayIndex]
-  );
-  playOnlineTrackRef.current = handlePlayOnlineTrack;
-
-  const handleDownloadOnlineCollection = useCallback(
-    async (sourceUrl: string, title: string) => {
-      if (!sourceUrl) return;
-      const wasBusy = isDownloading;
-      const existingAlb = albumsRef.current.find(
-        (a) => a.title.toLowerCase() === title.trim().toLowerCase()
-      );
-      setIsDownloading(true);
-      if (wasBusy) {
-        setYtmStatusMsg(l(`"${title}" added to download queue.`, `"${title}" adicionado à fila de download.`));
-      }
-      try {
-        const res = await downloadYouTubeUrl(
-          sourceUrl,
-          title,
-          false,
-          settingsRef.current.downloadFormat || 'm4a',
-          serializeAlbumExistingTracks(existingAlb)
-        );
-        const merged = await mergeOnDeviceLibraryIncremental(albumsRef.current, false, libraryTracksRef.current);
-        if (merged.changed) {
-          setAlbums(merged.albums);
-          setLibraryTracks(merged.libraryTracks);
-          saveAlbums(merged.albums);
-          saveLibraryTracks(merged.libraryTracks);
-        }
-        Alert.alert(
-          l('Download finished', 'Download concluído'),
-          l(
-            `${res.tracks?.length || 0} song(s) saved in "${res.folderName}".`,
-            `${res.tracks?.length || 0} música(s) salva(s) em "${res.folderName}".`
-          )
-        );
-      } catch (e: any) {
-        const msg = e?.message || String(e);
-        if (!msg.includes('Removido da fila')) {
-          Alert.alert(l('Download error', 'Erro ao baixar'), msg);
-        }
-      }
-    },
-    [isDownloading]
-  );
-
-  const handleDownloadOnlineSingleToFolder = useCallback(
-    async (item: YtmExploreItem, folderName: string) => {
-      if (!item.videoId) return;
-      const wasBusy = isDownloading;
-      const existingAlb = albumsRef.current.find(
-        (a) => a.title.toLowerCase() === folderName.trim().toLowerCase()
-      );
-      setIsDownloading(true);
-      if (wasBusy) {
-        setYtmStatusMsg(
-          l(`"${item.title}" added to download queue.`, `"${item.title}" adicionada à fila de download.`)
-        );
-      }
-      try {
-        await downloadYouTubeUrl(
-          `https://music.youtube.com/watch?v=${item.videoId}`,
-          folderName,
-          true,
-          settingsRef.current.downloadFormat || 'm4a',
-          serializeAlbumExistingTracks(existingAlb)
-        );
-        const merged = await mergeOnDeviceLibraryIncremental(albumsRef.current, false, libraryTracksRef.current);
-        if (merged.changed) {
-          setAlbums(merged.albums);
-          setLibraryTracks(merged.libraryTracks);
-          saveAlbums(merged.albums);
-          saveLibraryTracks(merged.libraryTracks);
-        }
-      } catch (e: any) {
-        const msg = e?.message || String(e);
-        if (!msg.includes('Removido da fila')) {
-          Alert.alert(l('Track download error', 'Erro ao baixar faixa'), msg);
-        }
-      }
-    },
-    [isDownloading]
-  );
+  const handleDownloadOnlineSingleToFolder = (item:YtmExploreItem,folder:string) =>
+    install(folder,[onlineTrack(item)]);
 
   const handleRescanLocal = async () => {
     if (!isNativeDownloaderAvailable) {
@@ -2602,27 +2565,6 @@ function MainApp() {
       Alert.alert(l('Scan error', 'Erro ao escanear'), String(e?.message || e));
     }
   };
-
-  const handlePullRefresh = useCallback(async () => {
-    if (refreshingLibrary) return;
-    setRefreshingLibrary(true);
-    try {
-      const res = await mergeOnDeviceLibraryIncremental(
-        albumsRef.current,
-        true,
-        libraryTracksRef.current
-      );
-      setAlbums(res.albums);
-      setLibraryTracks(res.libraryTracks);
-      saveAlbums(res.albums);
-      saveLibraryTracks(res.libraryTracks);
-      showToast(l('Library updated', 'Biblioteca atualizada'));
-    } catch {
-      // ignore transient scan error
-    } finally {
-      setRefreshingLibrary(false);
-    }
-  }, [refreshingLibrary, showToast]);
 
   const handleLoadPcPlaylists = async () => {
     const clean = pcServerUrl.trim();
@@ -2802,20 +2744,42 @@ function MainApp() {
 
   const favoriteTracks = useMemo(() => {
     const likedMap = settings.likedTrackUris || {};
-    return allUniqueTracks.filter((t) => Boolean(likedMap[t.audioUri]));
-  }, [allUniqueTracks, settings.likedTrackUris]);
+    const localLiked = allUniqueTracks.filter((t) => Boolean(likedMap[t.audioUri]));
+    const seen = new Set<string>(localLiked.map((t) => t.audioUri));
+    const onlineLikedRaw = Object.values(settings.likedOnlineTracks || {}).filter(
+      (t) => Boolean(t?.audioUri && likedMap[t.audioUri] && !seen.has(t.audioUri))
+    );
+    if (onlineLikedRaw.length === 0) return localLiked;
+    const resolvedOnline = linkLocal(
+      [{ id: 'fav_online', title: '', tracks: onlineLikedRaw }],
+      allUniqueTracks
+    )[0].tracks;
+    const out = [...localLiked];
+    for (const tr of resolvedOnline) {
+      if (!seen.has(tr.audioUri)) {
+        seen.add(tr.audioUri);
+        out.push(tr);
+      }
+    }
+    return out;
+  }, [allUniqueTracks, settings.likedTrackUris, settings.likedOnlineTracks]);
 
   const handleToggleLikeTrack = useCallback((track: Track) => {
-    if (!track?.audioUri || track.isOnline) return;
+    if (!track?.audioUri) return;
     Haptics.selectionAsync().catch(() => {});
     setSettings((prev) => {
       const nextMap = { ...(prev.likedTrackUris || {}) };
+      const nextOnline = { ...(prev.likedOnlineTracks || {}) };
       if (nextMap[track.audioUri]) {
         delete nextMap[track.audioUri];
+        delete nextOnline[track.audioUri];
       } else {
         nextMap[track.audioUri] = true;
+        if (track.isOnline) {
+          nextOnline[track.audioUri] = track;
+        }
       }
-      return { ...prev, likedTrackUris: nextMap };
+      return { ...prev, likedTrackUris: nextMap, likedOnlineTracks: nextOnline };
     });
   }, []);
 
@@ -2967,7 +2931,7 @@ function MainApp() {
         // user cancelled share sheet
       }
     },
-    [resolveTrackYoutubeUrl, showToast]
+    [resolveTrackYoutubeUrl, showToast, l]
   );
 
   const handleCopyTrackLink = useCallback(
@@ -2993,7 +2957,7 @@ function MainApp() {
           : l('Could not copy link', 'Não foi possível copiar o link')
       );
     },
-    [resolveTrackYoutubeUrl, showToast]
+    [resolveTrackYoutubeUrl, showToast, l]
   );
 
   const missingLinksCount = useMemo(
@@ -3073,7 +3037,7 @@ function MainApp() {
         : l(`Scan complete — ${foundTotal} link(s) saved!`, `Busca concluída — ${foundTotal} link(s) salvos!`),
       2800
     );
-  }, [allUniqueTracks, linkScanState.running, persistYoutubeUrlLocally, showToast]);
+  }, [allUniqueTracks, linkScanState.running, persistYoutubeUrlLocally, showToast, l]);
 
   const handleSearchArtistOnline = useCallback(
     (artistName: string) => {
@@ -3139,7 +3103,7 @@ function MainApp() {
         },
       ]
     );
-  }, [albumSelectedTracks, showToast]);
+  }, [albumSelectedTracks, showToast, l]);
 
   const handleBatchAddSelectedToAlbum = useCallback(
     (targetAlbumId: string) => {
@@ -3174,7 +3138,7 @@ function MainApp() {
           : l('Those songs were already in that playlist', 'Essas músicas já estavam nessa playlist')
       );
     },
-    [albumSelectedTracks, showToast]
+    [albumSelectedTracks, showToast, l]
   );
 
   const handleBatchShareFiles = useCallback(async () => {
@@ -3192,11 +3156,11 @@ function MainApp() {
         l('Could not share the selected files.', 'Não foi possível compartilhar os arquivos selecionados.')
       );
     }
-  }, [albumSelectedTracks]);
+  }, [albumSelectedTracks, l]);
 
   const resolveBatchLinks = useCallback(
-    async (tracks: Track[]): Promise<Array<{ track: Track; url: string }>> => {
-      const out: Array<{ track: Track; url: string }> = [];
+    async (tracks: Track[]): Promise<{ track: Track; url: string }[]> => {
+      const out: { track: Track; url: string }[] = [];
       const foundMap: Record<string, string> = {};
       for (const tr of tracks) {
         if (tr.youtubeUrl) {
@@ -3283,7 +3247,7 @@ function MainApp() {
     } finally {
       setBatchLinkBusy(false);
     }
-  }, [albumSelectedTracks, batchLinkBusy, resolveBatchLinks, showToast]);
+  }, [albumSelectedTracks, batchLinkBusy, resolveBatchLinks, showToast, l]);
 
   const filteredArtists = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -3396,6 +3360,7 @@ function MainApp() {
   }, []);
 
   const handleShareTrack = useCallback(async (track: Track) => {
+    if (track.isOnline) return handleShareTrackLink(track);
     const ok = await shareAudioFile(track.audioUri, `${track.title} - ${track.artist}`);
     if (!ok) {
       Share.share({
@@ -3403,7 +3368,7 @@ function MainApp() {
         message: `${track.title} — ${track.artist}`,
       }).catch(() => {});
     }
-  }, []);
+  }, [handleShareTrackLink]);
 
   const handleDeleteTrackFile = useCallback(
     (track: Track) => {
@@ -3458,13 +3423,13 @@ function MainApp() {
         ]
       );
     },
-    [loadAndPlayIndex, playlist]
+    [loadAndPlayIndex, playlist, l]
   );
 
   const allLibraryTracksRef = useRef<Track[]>(allLibraryTracks);
-  allLibraryTracksRef.current = allLibraryTracks;
+  useLayoutEffect(() => { allLibraryTracksRef.current = allLibraryTracks; }, [allLibraryTracks]);
   const favoriteTracksRef = useRef<Track[]>(favoriteTracks);
-  favoriteTracksRef.current = favoriteTracks;
+  useLayoutEffect(() => { favoriteTracksRef.current = favoriteTracks; }, [favoriteTracks]);
 
   const handleDeleteDuplicateCopy = useCallback(
     async (removeTrack: Track, keepTrack: Track) => {
@@ -3519,7 +3484,7 @@ function MainApp() {
   );
 
   const handleCleanAllDuplicates = useCallback(async (): Promise<number> => {
-    const groups = findDuplicateTrackGroups(allUniqueTracks, albumsRef.current);
+    const groups = findDuplicateTrackGroups(allUniqueTracks.filter(t=>!t.isOnline), albumsRef.current);
     let removedCount = 0;
     for (const g of groups) {
       const keep = g.entries[0]?.track;
@@ -3553,15 +3518,20 @@ function MainApp() {
       const list = favoriteTracksRef.current;
       const startTrack = list[index];
       if (!startTrack) return;
+      if (startTrack.isOnline && !isOnlineReachable) {
+        showToast(t('onlineNeedsInternetToast'));
+        return;
+      }
+      const playableList = isOnlineReachable ? list : list.filter((tr) => !tr.isOnline);
       setActiveAlbumId(null);
       setActiveArtistKey(null);
-      const ctx = { type: 'playlist' as const, title: 'Músicas favoritas' };
+      const ctx = { type: 'playlist' as const, title: t('favoritesTitle') };
       playbackContextRef.current = ctx;
       setPlaybackContext(ctx);
-      const { ordered, index: startIdx } = buildQueueOrder(list, startTrack);
+      const { ordered, index: startIdx } = buildQueueOrder(playableList, startTrack);
       loadAndPlayIndex(ordered, startIdx, null);
     },
-    [buildQueueOrder, loadAndPlayIndex]
+    [buildQueueOrder, loadAndPlayIndex, isOnlineReachable, showToast, t]
   );
 
   const getHomeSongItemLayout = useCallback(
@@ -3638,19 +3608,28 @@ function MainApp() {
   );
 
   const renderFavoriteSongItem = useCallback(
-    ({ item, index }: { item: Track; index: number }) => (
-      <HomeSongRow
-        item={item}
-        index={index}
-        isCurrent={item.id === currentTrack?.id}
-        accentRgb={accentRgb}
-        accentColor={accentColor}
-        textPrimary={textPrimary}
-        textSecondary={textSecondary}
-        onPressIndex={handlePlayFavoriteSong}
-        onOpenMenu={handleOpenHomeTrackMenu}
-      />
-    ),
+    ({ item, index }: { item: Track; index: number }) => {
+      const blockedOffline = Boolean(item.isOnline && !isOnlineReachable);
+      return (
+        <View style={blockedOffline ? { opacity: 0.45 } : undefined}>
+          <HomeSongRow
+            item={
+              blockedOffline
+                ? { ...item, artist: `${item.artist} • ${t('onlineOfflineHint')}` }
+                : item
+            }
+            index={index}
+            isCurrent={item.id === currentTrack?.id}
+            accentRgb={accentRgb}
+            accentColor={accentColor}
+            textPrimary={textPrimary}
+            textSecondary={textSecondary}
+            onPressIndex={handlePlayFavoriteSong}
+            onOpenMenu={handleOpenHomeTrackMenu}
+          />
+        </View>
+      );
+    },
     [
       currentTrack?.id,
       accentRgb,
@@ -3659,10 +3638,17 @@ function MainApp() {
       textSecondary,
       handlePlayFavoriteSong,
       handleOpenHomeTrackMenu,
+      isOnlineReachable,
+      t,
     ]
   );
 
   // Memoized downloaded tracks lookup so Explorar grays out & blocks already-downloaded songs!
+  const downloadedTrackIndex = useMemo(
+    () => buildDownloadedTrackIndex(allUniqueTracks),
+    [allUniqueTracks]
+  );
+
   const { downloadedVideoIds, downloadedMetaKeys } = useMemo(() => {
     const vids = new Set<string>();
     const metas = new Set<string>();
@@ -3675,19 +3661,36 @@ function MainApp() {
         .replace(/\[[^\]]*(official|oficial|video|visualizer|audio|lyric|clipe|hd|4k)[^\]]*\]/gi, '')
         .replace(/[^a-z0-9]+/g, '');
     for (const tr of allUniqueTracks) {
+      if (tr.isOnline) continue;
       if (tr.youtubeUrl) {
         const m = tr.youtubeUrl.match(/[?&]v=([A-Za-z0-9_-]{11})/);
         if (m?.[1]) vids.add(m[1]);
       }
       if (tr.onlineVideoId) vids.add(tr.onlineVideoId);
       const tNorm = normStr(tr.title || '');
-      const aNorm = normStr((tr.artist || '').split(/[,&]|feat\.?|ft\.?/i)[0] || '');
+      const aNorm = normStr((tr.artist || '').split(/[,&]|feat\.?|ft\.?|\s+e\s+/i)[0] || '');
       if (tNorm.length >= 2) {
         metas.add(`${tNorm}|${aNorm}`);
       }
     }
     return { downloadedVideoIds: vids, downloadedMetaKeys: metas };
   }, [allUniqueTracks]);
+
+  const isCurrentTrackDownloaded = useMemo(() => {
+    if (!currentTrack) return false;
+    if (!currentTrack.isOnline) return true;
+    return Boolean(
+      findLocalMatch(
+        {
+          title: currentTrack.title,
+          artist: currentTrack.artist,
+          videoId: videoOf(currentTrack),
+          durationSec: currentTrack.durationSec,
+        },
+        downloadedTrackIndex
+      )
+    );
+  }, [currentTrack, downloadedTrackIndex]);
 
   // Real cover samples for Settings -> Personalization live illumination/Mini-Player preview
   const settingsPreviewSamples = useMemo<PreviewCoverSample[]>(() => {
@@ -3705,7 +3708,7 @@ function MainApp() {
     for (const tr of allUniqueTracks) {
       if (samples.length >= 5) break;
       if (!tr.coverUri || seen.has(tr.coverUri)) continue;
-      const cached = colorCacheRef.current.get(tr.coverUri);
+      const cached = colorCache.get(tr.coverUri);
       if (!cached) continue;
       seen.add(tr.coverUri);
       samples.push({
@@ -3743,7 +3746,7 @@ function MainApp() {
       );
     }
     return samples;
-  }, [currentTrack, accentRgb, mirrorRgb, allUniqueTracks, t]);
+  }, [currentTrack, accentRgb, mirrorRgb, allUniqueTracks, t,colorCache]);
 
   // Header label for NowPlayingModal: playlist name | Artist | empty
   const playerHeaderContextLabel = useMemo(() => {
@@ -3756,17 +3759,72 @@ function MainApp() {
     return '';
   }, [playbackContext, activeAlbum?.title, t]);
 
+  // Rank artists the user ACTUALLY listens to (history + favorites + top library artists)
+  const preferredNewsArtists = useMemo(() => {
+    const scores = new Map<string, { name: string; score: number }>();
+    const bump = (rawArtist: string, weight: number) => {
+      if (!rawArtist) return;
+      for (const name of splitTrackArtists(rawArtist)) {
+        const key = normalizeArtistKey(name);
+        if (!key || key === 'artista desconhecido' || key === 'unknown artist') continue;
+        const cur = scores.get(key);
+        if (cur) cur.score += weight;
+        else scores.set(key, { name, score: weight });
+      }
+    };
+    playbackHistory.slice(0, 40).forEach((entry, idx) => {
+      bump(entry.track.artist, Math.max(1, 12 - Math.floor(idx / 4)));
+    });
+    favoriteTracks.forEach((tr) => bump(tr.artist, 6));
+    allArtists.forEach((art) => {
+      if (art.likelyProducer) return;
+      bump(art.name, Math.min(8, Math.floor(art.tracks.length / 4)));
+    });
+    return Array.from(scores.values())
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 6)
+      .map((x) => x.name);
+  }, [playbackHistory, favoriteTracks, allArtists]);
+
+  const seedTracksForMix = useMemo(() => {
+    const seen = new Set<string>();
+    const out: Track[] = [];
+    const push = (t?: Track) => {
+      if (!t || !t.audioUri || seen.has(t.audioUri)) return;
+      seen.add(t.audioUri);
+      out.push(t);
+    };
+    playbackHistory.slice(0, 20).forEach((e) => push(e.track));
+    favoriteTracks.slice(0, 20).forEach(push);
+    libraryTracks.slice(0, 20).forEach(push);
+    return out;
+  }, [playbackHistory, favoriteTracks, libraryTracks]);
+
+  const news = useMusicNews(ready && appForeground, allArtists, libraryTracks, preferredNewsArtists, seedTracksForMix);
+  const openNews = useCallback(async (item:YtmExploreItem)=>{
+    if (item.videoId) return handlePlayOnlineTrack(item);
+    if (!item.browseId) return;
+    try {
+      const release = await collection('https://music.youtube.com/browse/'+item.browseId,item.title);
+      originalQueueRef.current = release.tracks;
+      setActiveAlbumId(null);
+      setActiveArtistKey(null);
+      loadAndPlayIndex(release.tracks,0,null);
+    } catch { Alert.alert(t('importFailed')); }
+  },[handlePlayOnlineTrack,loadAndPlayIndex,t]);
+
   // Memoized collapsible header (prevents FlatList & ExploreView from re-reconciling header on Settings/Playback updates!)
   const libraryHeaderElement = useMemo(() => (
     <View>
       <View style={styles.topBar}>
         <Text style={[styles.libraryHeading, { color: textPrimary }]}>Potlyfy</Text>
         <View style={styles.topActions}>
+          <NewsButton news={news} onPlay={openNews}/>
           <TouchableOpacity
             delayPressIn={0}
             hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
             pressRetentionOffset={{ top: 36, bottom: 36, left: 36, right: 36 }}
-            onPress={() => switchHomeTab(homeTab === 'ytm' ? 'albums' : 'ytm')}
+            onPress={() => switchHomeTab(homeTab === 'ytm' ? 'explore' : 'ytm')}
             style={[
               styles.iconBtn,
               {
@@ -3789,8 +3847,30 @@ function MainApp() {
         </View>
       </View>
 
-      {/* Tabs: Playlists | Músicas | Cantores | Explorar + Fluid Sliding Indicator */}
+      {/* Tabs: Home | Playlists | Músicas | Cantores + Fluid Sliding Indicator */}
       <View style={styles.tabsRow}>
+        <TouchableOpacity
+          delayPressIn={0}
+          hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
+          pressRetentionOffset={{ top: 32, bottom: 32, left: 28, right: 28 }}
+          onPress={() => switchHomeTab('explore')}
+          onLayout={(e) => {
+            const { x, width } = e.nativeEvent.layout;
+            tabLayoutsRef.current.explore = { x, width };
+            if (homeTab === 'explore') animateTabIndicator('explore', true);
+          }}
+          style={styles.tabItem}
+        >
+          <Text
+            style={[
+              styles.tabLabel,
+              { color: homeTab === 'explore' ? textPrimary : textSecondary },
+            ]}
+          >
+            {t('tabExplore')}
+          </Text>
+        </TouchableOpacity>
+
         <TouchableOpacity
           delayPressIn={0}
           hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
@@ -3854,28 +3934,6 @@ function MainApp() {
             ]}
           >
             {t('tabArtists')}
-          </Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          delayPressIn={0}
-          hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
-          pressRetentionOffset={{ top: 32, bottom: 32, left: 28, right: 28 }}
-          onPress={() => switchHomeTab('explore')}
-          onLayout={(e) => {
-            const { x, width } = e.nativeEvent.layout;
-            tabLayoutsRef.current.explore = { x, width };
-            if (homeTab === 'explore') animateTabIndicator('explore', true);
-          }}
-          style={styles.tabItem}
-        >
-          <Text
-            style={[
-              styles.tabLabel,
-              { color: homeTab === 'explore' ? textPrimary : textSecondary },
-            ]}
-          >
-            {t('tabExplore')}
           </Text>
         </TouchableOpacity>
 
@@ -3970,7 +4028,7 @@ function MainApp() {
       )}
     </View>
   ), [
-    homeTab,
+    homeTab, news, openNews,
     textPrimary,
     textSecondary,
     accentColor,
@@ -4026,6 +4084,8 @@ function MainApp() {
       {effectiveViewingAlbum ? (
         <AlbumDetailView
           album={effectiveViewingAlbum}
+          onInstall={(song)=>install(effectiveViewingAlbum.title,song?[song]:effectiveViewingAlbum.tracks)}
+          progress={jobs[0]===effectiveViewingAlbum.title ? installPct : jobs.includes(effectiveViewingAlbum.title) ? 0 : undefined}
           allAlbums={albums}
           currentTrackId={currentTrack?.id || null}
           isThisAlbumActive={activeAlbumId === effectiveViewingAlbum.id && !!currentTrack}
@@ -4087,23 +4147,7 @@ function MainApp() {
               )
             );
           }}
-          onPlayNext={(track) => {
-            if (queue.length === 0) {
-              originalQueueRef.current = [track];
-              loadAndPlayIndex([track], 0, effectiveViewingAlbum.id);
-            } else {
-              const insertAt = queueIndex + 1;
-              const nextQ = [...queue];
-              nextQ.splice(insertAt, 0, track);
-              try {
-                playlist.insert({ uri: normalizeFileUri(track.audioUri), name: track.title }, insertAt);
-                nativeQueueSigRef.current = nextQ.map((t) => t.audioUri).join('|');
-              } catch {
-                nativeQueueSigRef.current = '';
-              }
-              setQueue(nextQ);
-            }
-          }}
+          onPlayNext={enqueue}
           onAddTrackToAlbum={handleAddTrackToAlbum}
           onShareTrack={handleShareTrack}
           onChangeTrackCover={(track) => setCoverPickerTarget({ kind: 'track', track })}
@@ -4133,6 +4177,7 @@ function MainApp() {
         />
       ) : viewingArtist ? (
         <ArtistDetailView
+          onDownload={track=>install(albums.find(a=>a.tracks.some(t=>t.id===track.id))?.title || "Potlyfy",[track])}
           artist={viewingArtist}
           allAlbums={allSortedAlbums}
           currentTrackId={currentTrack?.id || null}
@@ -4182,23 +4227,7 @@ function MainApp() {
             const { ordered, index } = buildQueueOrder(orderedTracks, orderedTracks[idx]);
             loadAndPlayIndex(ordered, index, null);
           }}
-          onPlayNext={(track) => {
-            if (queueRef.current.length === 0) {
-              originalQueueRef.current = [track];
-              loadAndPlayIndex([track], 0, null);
-            } else {
-              const insertAt = queueIndexRef.current + 1;
-              const nextQ = [...queueRef.current];
-              nextQ.splice(insertAt, 0, track);
-              try {
-                playlist.insert({ uri: normalizeFileUri(track.audioUri), name: track.title }, insertAt);
-                nativeQueueSigRef.current = nextQ.map((t) => t.audioUri).join('|');
-              } catch {
-                nativeQueueSigRef.current = '';
-              }
-              setQueue(nextQ);
-            }
-          }}
+          onPlayNext={enqueue}
           onAddTrackToAlbum={handleAddTrackToAlbum}
           onShareTrack={handleShareTrack}
           onChangeTrackCover={(track) => setCoverPickerTarget({ kind: 'track', track })}
@@ -4264,9 +4293,16 @@ function MainApp() {
                       activeOpacity={0.85}
                       delayPressIn={0}
                       onPress={() => {
+                        const playable = isOnlineReachable
+                          ? favoriteTracks
+                          : favoriteTracks.filter((tr) => !tr.isOnline);
+                        if (playable.length === 0) {
+                          showToast(t('onlineNeedsInternetToast'));
+                          return;
+                        }
                         setActiveAlbumId(null);
                         setActiveArtistKey(null);
-                        const { ordered, index } = buildQueueOrder(favoriteTracks, null);
+                        const { ordered, index } = buildQueueOrder(playable, null);
                         loadAndPlayIndex(ordered, index, null);
                       }}
                       style={styles.favPlayBtn}
@@ -4282,11 +4318,18 @@ function MainApp() {
                       activeOpacity={0.85}
                       delayPressIn={0}
                       onPress={() => {
+                        const playable = isOnlineReachable
+                          ? favoriteTracks
+                          : favoriteTracks.filter((tr) => !tr.isOnline);
+                        if (playable.length === 0) {
+                          showToast(t('onlineNeedsInternetToast'));
+                          return;
+                        }
                         setActiveAlbumId(null);
                         setActiveArtistKey(null);
                         settingsRef.current = { ...settingsRef.current, shuffle: true };
                         setSettings((s) => ({ ...s, shuffle: true }));
-                        const { ordered, index } = buildQueueOrder(favoriteTracks, null, true);
+                        const { ordered, index } = buildQueueOrder(playable, null, true);
                         loadAndPlayIndex(ordered, index, null);
                       }}
                       style={[
@@ -4351,23 +4394,309 @@ function MainApp() {
             }}
             style={{ flex: 1, display: homeTab === 'ytm' ? 'none' : 'flex' }}
           >
-            {/* PAGE 0: PLAYLISTS */}
+            {/* PAGE 0: HOME (Playlists on top + Explore recommendations below; offline shows saved library cleanly) */}
             <HomePageSwipeLock style={{ width: SCREEN_W, flex: 1 }}>
               <View style={{ flex: 1 }}>
+                <ExploreView
+                  accentRgb={accentRgb}
+                  lightTheme={false}
+                  currentOnlineVideoId={currentTrack?.onlineVideoId || null}
+                  loadingVideoId={loadingOnlineVideoId}
+                  downloadedVideoIds={downloadedVideoIds}
+                  downloadedMetaKeys={downloadedMetaKeys}
+                  downloadedTrackIndex={downloadedTrackIndex}
+                  isActive={appForeground && homeTab === 'explore'}
+                  onOnlineStatusChange={setIsOnlineReachable}
+                  onPlayOnlineTrack={handlePlayOnlineTrack}
+                  onOptions={item => handleOpenHomeTrackMenu(onlineTrack(item))}
+                  onSave={saveOnline}
+                  jobs={jobs}
+                  downloadPct={installPct}
+                  onInstall={async detail => {
+                    const url = detail.sourceUrl || 'https://music.youtube.com/browse/' + detail.browseId;
+                    const album = await collection(url, detail.title, detail);
+                    const linked = linkLocal([album], libraryTracksRef.current)[0];
+                    setAlbums(prev => mergeOnline(prev, linked, libraryTracksRef.current));
+                    await install(linked.title, linked.tracks);
+                  }}
+                  recommendations={
+                    news.similar && news.similar.length > 0 ? news.similar : news.library
+                  }
+                  onActiveCollectionCoverChange={setExploreHeroCover}
+                  initialSearch={exploreInitialSearch}
+                  renderPlaylistsSection={(isOffline) => {
+                    // Build 9-item 3x3 Speed Dial (pinned playlists + recently played songs + recent/other playlists — NO dice/random tile!)
+                    type SpeedDialTile =
+                      | { kind: 'album'; key: string; title: string; coverUri?: string; pinned?: boolean; album: Album }
+                      | { kind: 'track'; key: string; title: string; coverUri?: string; track: Track };
+                    const speedDialTiles: SpeedDialTile[] = [];
+                    if (!isOffline) {
+                      const usedKeys = new Set<string>();
+                      // 1. Pinned playlists first
+                      for (const alb of allSortedAlbums) {
+                        if (!alb.pinned) continue;
+                        if (speedDialTiles.length >= 9) break;
+                        const k = `alb_${alb.id}`;
+                        if (usedKeys.has(k)) continue;
+                        usedKeys.add(k);
+                        speedDialTiles.push({
+                          kind: 'album',
+                          key: k,
+                          title: alb.title,
+                          coverUri: alb.coverUri || alb.tracks[0]?.coverUri,
+                          pinned: true,
+                          album: alb,
+                        });
+                      }
+                      // 2. Recently played tracks (up to 4 so playlists & tracks stay nicely balanced)
+                      let addedTracks = 0;
+                      for (const entry of playbackHistory) {
+                        if (speedDialTiles.length >= 9 || addedTracks >= 4) break;
+                        const k = `trk_${entry.track.audioUri}`;
+                        if (usedKeys.has(k)) continue;
+                        usedKeys.add(k);
+                        speedDialTiles.push({
+                          kind: 'track',
+                          key: k,
+                          title: entry.track.title,
+                          coverUri: entry.track.coverUri,
+                          track: entry.track,
+                        });
+                        addedTracks++;
+                      }
+                      // 3. Remaining recent/other playlists/albums up to 9 total
+                      const restAlbums = allSortedAlbums
+                        .filter((a) => !a.pinned)
+                        .sort((a, b) => (b.lastPlayedAt || 0) - (a.lastPlayedAt || 0));
+                      for (const alb of restAlbums) {
+                        if (speedDialTiles.length >= 9) break;
+                        const k = `alb_${alb.id}`;
+                        if (usedKeys.has(k)) continue;
+                        usedKeys.add(k);
+                        speedDialTiles.push({
+                          kind: 'album',
+                          key: k,
+                          title: alb.title,
+                          coverUri: alb.coverUri || alb.tracks[0]?.coverUri,
+                          album: alb,
+                        });
+                      }
+                      // 4. If still < 9, fill remaining slots with more recent tracks
+                      for (const entry of playbackHistory) {
+                        if (speedDialTiles.length >= 9) break;
+                        const k = `trk_${entry.track.audioUri}`;
+                        if (usedKeys.has(k)) continue;
+                        usedKeys.add(k);
+                        speedDialTiles.push({
+                          kind: 'track',
+                          key: k,
+                          title: entry.track.title,
+                          coverUri: entry.track.coverUri,
+                          track: entry.track,
+                        });
+                      }
+                    }
+
+                    return (
+                      <View>
+                        <DownloadQueueCard
+                          accentRgb={accentRgb}
+                          lightTheme={false}
+                          compact
+                          onOpenDownloaderTab={() => switchHomeTab('ytm')}
+                        />
+                        <View style={styles.homeSecHeader}>
+                          <Text style={[styles.homeSecTitle, { color: textPrimary }]}>
+                            {isOffline
+                              ? `${allSortedAlbums.length} ${allSortedAlbums.length === 1 ? t('playlistSingular') : t('playlistPlural')}`
+                              : t('homeSpeedDial')}
+                          </Text>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                            {!isOffline && allSortedAlbums.length > 0 && (
+                              <TouchableOpacity
+                                delayPressIn={0}
+                                activeOpacity={0.78}
+                                onPress={() => switchHomeTab('albums')}
+                                style={[styles.homeSeeAllPill, { backgroundColor: cardBg, borderColor: borderCol }]}
+                              >
+                                <Text style={[styles.homeSeeAllText, { color: textPrimary }]}>
+                                  {t('homeSeeAll')}
+                                </Text>
+                              </TouchableOpacity>
+                            )}
+                            <TouchableOpacity
+                              delayPressIn={0}
+                              onPress={() => setNewAlbumOpen(true)}
+                              style={[styles.plusCircleBtn, { width: 32, height: 32, borderRadius: 16, backgroundColor: cardBg, borderColor: borderCol }]}
+                            >
+                              <Plus size={16} color={textPrimary} />
+                            </TouchableOpacity>
+                          </View>
+                        </View>
+
+                        {!isOffline && speedDialTiles.length > 0 ? (
+                          <View style={styles.speedDialGrid}>
+                            {speedDialTiles.slice(0, 9).map((tile) => (
+                              <TouchableOpacity
+                                key={tile.key}
+                                activeOpacity={0.84}
+                                onPress={() => {
+                                  if (tile.kind === 'album') {
+                                    setViewingAlbumId(tile.album.id);
+                                  } else if (tile.track.isOnline) {
+                                    handlePlayOnlineTrack({
+                                      kind: 'song',
+                                      videoId: tile.track.onlineVideoId,
+                                      title: tile.track.title,
+                                      artist: tile.track.artist,
+                                      subtitle: tile.track.artist,
+                                      durationSec: tile.track.durationSec || 0,
+                                      thumbnailUrl: tile.track.coverUri || '',
+                                    });
+                                  } else {
+                                    setActiveAlbumId(null);
+                                    setActiveArtistKey(null);
+                                    loadAndPlayIndex([tile.track], 0, null);
+                                  }
+                                }}
+                                onLongPress={() => {
+                                  if (tile.kind === 'album') setAlbumMenuTarget(tile.album);
+                                  else handleOpenHomeTrackMenu(tile.track);
+                                }}
+                                style={styles.speedDialTile}
+                              >
+                                {tile.coverUri ? (
+                                  <Image source={{ uri: tile.coverUri }} style={styles.speedDialImg} />
+                                ) : (
+                                  <View style={[styles.speedDialImg, styles.coverFallback]}>
+                                    <Music size={26} color="rgba(255,255,255,0.28)" />
+                                  </View>
+                                )}
+                                {tile.kind === 'album' && tile.pinned && (
+                                  <View style={styles.speedDialPin}>
+                                    <Pin size={10} color="#ffffff" />
+                                  </View>
+                                )}
+                                <View style={styles.speedDialOverlay}>
+                                  <Text numberOfLines={1} style={styles.speedDialTitle}>
+                                    {tile.title}
+                                  </Text>
+                                </View>
+                              </TouchableOpacity>
+                            ))}
+                          </View>
+                        ) : allSortedAlbums.length === 0 ? (
+                          <View style={[styles.emptyLibrary, { paddingVertical: 28 }]}>
+                            <Music size={38} color={textSecondary} />
+                            <Text style={[styles.emptyTitle, { color: textPrimary }]}>{t('emptyPlaylistsTitle')}</Text>
+                            <Text style={[styles.emptySub, { color: textSecondary }]}>
+                              {t('emptyPlaylistsSub')}
+                            </Text>
+                            <TouchableOpacity
+                              onPress={() => switchHomeTab('ytm')}
+                              style={[styles.ctaBtn, { backgroundColor: accentColor }]}
+                            >
+                              <Download size={16} color="#ffffff" />
+                              <Text style={styles.ctaBtnText}>{t('downloadOrTransferPc')}</Text>
+                            </TouchableOpacity>
+                          </View>
+                        ) : (
+                          <View style={styles.albumsGridWrap}>
+                            {allSortedAlbums.map((item) => {
+                              const cover = item.coverUri || item.tracks[0]?.coverUri;
+                              return (
+                                <TouchableOpacity
+                                  key={`home_alb_${item.id}`}
+                                  activeOpacity={0.86}
+                                  onPress={() => setViewingAlbumId(item.id)}
+                                  onLongPress={() => setAlbumMenuTarget(item)}
+                                  style={[styles.albumCard, { backgroundColor: cardBg, borderColor: borderCol }]}
+                                >
+                                  <View style={styles.albumCoverWrap}>
+                                    {cover ? (
+                                      <Image source={{ uri: cover }} style={styles.albumCoverImg} />
+                                    ) : (
+                                      <View style={[styles.albumCoverImg, styles.coverFallback]}>
+                                        <Music size={36} color="rgba(255,255,255,0.28)" />
+                                      </View>
+                                    )}
+                                    {item.pinned && (
+                                      <View style={styles.pinBadge}>
+                                        <Pin size={12} color="#ffffff" />
+                                      </View>
+                                    )}
+                                  </View>
+
+                                  <View style={styles.albumCardFooter}>
+                                    <View style={{ flex: 1, minWidth: 0 }}>
+                                      <Text numberOfLines={1} style={[styles.albumTitle, { color: textPrimary }]}>
+                                        {item.title}
+                                      </Text>
+                                      <Text numberOfLines={1} style={[styles.albumCount, { color: textSecondary }]}>
+                                        {`${item.tracks.length} ${item.tracks.length === 1 ? t('songSingular') : t('songPlural')}`}
+                                      </Text>
+                                    </View>
+                                    <TouchableOpacity
+                                      onPress={(e) => {
+                                        e.stopPropagation();
+                                        setAlbumMenuTarget(item);
+                                      }}
+                                      style={styles.cardMoreBtn}
+                                    >
+                                      <MoreVertical size={16} color={textSecondary} />
+                                    </TouchableOpacity>
+                                  </View>
+                                </TouchableOpacity>
+                              );
+                            })}
+                          </View>
+                        )}
+
+                        {isOffline && favoriteTracks.length > 0 && (
+                          <TouchableOpacity
+                            activeOpacity={0.82}
+                            delayPressIn={0}
+                            onPress={() => setViewingFavorites(true)}
+                            style={[
+                              styles.favoritesFolderCard,
+                              { backgroundColor: cardBg, borderColor: borderCol, marginTop: 14, marginBottom: 0 },
+                            ]}
+                          >
+                            <View
+                              style={[
+                                styles.favoritesFolderBadge,
+                                { backgroundColor: `rgba(${ar},${ag},${ab},0.18)` },
+                              ]}
+                            >
+                              <Heart size={20} color={accentColor} fill={accentColor} />
+                            </View>
+                            <View style={{ flex: 1, minWidth: 0 }}>
+                              <Text numberOfLines={1} style={[styles.songTitle, { color: textPrimary }]}>
+                                {t('favoritesTitle')}
+                              </Text>
+                              <Text numberOfLines={1} style={[styles.songSub, { color: textSecondary }]}>
+                                {t('favoritesLikedCount', { count: favoriteTracks.length })}
+                              </Text>
+                            </View>
+                            <ChevronRight size={18} color={textSecondary} />
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                    );
+                  }}
+                />
+              </View>
+            </HomePageSwipeLock>
+
+            {/* PAGE 1: PLAYLISTS (Dedicated pure Playlists screen matching previous layout) */}
+            <HomePageSwipeLock style={{ width: SCREEN_W, flex: 1 }}>
+              <View style={{ flex: 1 }}>
+                {pagerNeighborsMounted && (
                 <ScrollView
                 contentContainerStyle={styles.listContent}
                 showsVerticalScrollIndicator={false}
                 keyboardShouldPersistTaps="handled"
                 nestedScrollEnabled
-                refreshControl={
-                  <RefreshControl
-                    refreshing={refreshingLibrary}
-                    onRefresh={handlePullRefresh}
-                    tintColor={accentColor}
-                    colors={[accentColor]}
-                    progressBackgroundColor="#1b1d26"
-                  />
-                }
               >
                 <DownloadQueueCard
                   accentRgb={accentRgb}
@@ -4444,10 +4773,11 @@ function MainApp() {
                   </View>
                 )}
                 </ScrollView>
+                )}
               </View>
             </HomePageSwipeLock>
 
-            {/* PAGE 1: MÚSICAS */}
+            {/* PAGE 2: MÚSICAS */}
             <HomePageSwipeLock style={{ width: SCREEN_W, flex: 1 }}>
               <View style={{ flex: 1 }}>
                 {pagerNeighborsMounted && (
@@ -4463,15 +4793,6 @@ function MainApp() {
                 nestedScrollEnabled
                 showsVerticalScrollIndicator={false}
                 keyboardShouldPersistTaps="handled"
-                refreshControl={
-                  <RefreshControl
-                    refreshing={refreshingLibrary}
-                    onRefresh={handlePullRefresh}
-                    tintColor={accentColor}
-                    colors={[accentColor]}
-                    progressBackgroundColor="#1b1d26"
-                  />
-                }
                 contentContainerStyle={styles.listContent}
                 ListHeaderComponent={
                   !searchQuery.trim() ? (
@@ -4520,7 +4841,7 @@ function MainApp() {
               </View>
             </HomePageSwipeLock>
 
-            {/* PAGE 2: CANTORES */}
+            {/* PAGE 3: CANTORES */}
             <HomePageSwipeLock style={{ width: SCREEN_W, flex: 1 }}>
               <View style={{ flex: 1 }}>
                 {pagerNeighborsMounted && (
@@ -4536,15 +4857,6 @@ function MainApp() {
                 nestedScrollEnabled
                 showsVerticalScrollIndicator={false}
                 keyboardShouldPersistTaps="handled"
-                refreshControl={
-                  <RefreshControl
-                    refreshing={refreshingLibrary}
-                    onRefresh={handlePullRefresh}
-                    tintColor={accentColor}
-                    colors={[accentColor]}
-                    progressBackgroundColor="#1b1d26"
-                  />
-                }
                 contentContainerStyle={styles.listContent}
                 ListEmptyComponent={
                   <View style={styles.emptyLibrary}>
@@ -4555,29 +4867,6 @@ function MainApp() {
                     </Text>
                   </View>
                 }
-                />
-                )}
-              </View>
-            </HomePageSwipeLock>
-
-            {/* PAGE 3: EXPLORE */}
-            <HomePageSwipeLock style={{ width: SCREEN_W, flex: 1 }}>
-              <View style={{ flex: 1 }}>
-                {pagerNeighborsMounted && (
-                <ExploreView
-                  accentRgb={accentRgb}
-                  lightTheme={false}
-                  currentOnlineVideoId={currentTrack?.onlineVideoId || null}
-                  loadingVideoId={loadingOnlineVideoId}
-                  isDownloading={isDownloading}
-                  downloadedVideoIds={downloadedVideoIds}
-                  downloadedMetaKeys={downloadedMetaKeys}
-                  isActive={homeTab === 'explore'}
-                  onPlayOnlineTrack={handlePlayOnlineTrack}
-                  onDownloadOnlineTrack={setOnlineDownloadItem}
-                  onDownloadOnlineCollection={handleDownloadOnlineCollection}
-                  onActiveCollectionCoverChange={setExploreHeroCover}
-                  initialSearch={exploreInitialSearch}
                 />
                 )}
               </View>
@@ -4594,12 +4883,10 @@ function MainApp() {
               <View>
                 <View style={[styles.ytmCard, { backgroundColor: cardBg, borderColor: borderCol }]}>
                   <Text style={[styles.ytmTitle, { color: textPrimary }]}>
-                    {t('dlOfflineTitle')}
+                    {t('saveOnline')}
                   </Text>
                   <Text style={[styles.ytmDesc, { color: textSecondary }]}>
-                    {t('dlOfflineDesc', {
-                      format: settings.downloadFormat === 'mp3' ? 'MP3' : t('fmtM4aFastLabel'),
-                    })}
+                    {t('onlineHelp')}
                   </Text>
 
                   <TextInput
@@ -4620,8 +4907,7 @@ function MainApp() {
                     style={[styles.ytmInput, { color: textPrimary, borderColor: borderCol }]}
                   />
 
-                  {/* Quick inline format switcher: Fast M4A vs MP3 */}
-                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                  {!onlineImport && <View style={{ flexDirection: 'row', gap: 8 }}>
                     <TouchableOpacity
                       onPress={() => setSettings((s) => ({ ...s, downloadFormat: 'm4a' }))}
                       style={[
@@ -4672,7 +4958,7 @@ function MainApp() {
                         {t('fmtMp3Universal')}
                       </Text>
                     </TouchableOpacity>
-                  </View>
+                  </View>}
 
                   <View style={{ flexDirection: 'row', gap: 10 }}>
                     <TouchableOpacity
@@ -4687,9 +4973,9 @@ function MainApp() {
                         },
                       ]}
                     >
-                      <Download size={16} color="#ffffff" />
+                      {onlineImport ? <Plus size={16} color="#fff"/> : <Download size={16} color="#ffffff" />}
                       <Text style={styles.ytmBtnText}>
-                        {isDownloading
+                        {onlineImport ? t('saveOnline') : isDownloading
                           ? t('addToQueueBtn')
                           : t('downloadWithCoverBtn', {
                               format: settings.downloadFormat === 'mp3' ? 'MP3' : 'M4A',
@@ -4943,6 +5229,7 @@ function MainApp() {
 
       {/* Permanently Pre-Mounted Fullscreen Now Playing Sheet (0ms mount hitch on drag!) */}
       <NowPlayingModal
+        foreground={appForeground}
         open={playerOpen}
         sheetY={playerSheetY}
         screenHeight={SCREEN_H}
@@ -4981,6 +5268,10 @@ function MainApp() {
         onShareFile={handleShareTrack}
         onShareLink={handleShareTrackLink}
         onCopyLink={handleCopyTrackLink}
+        isTrackDownloaded={isCurrentTrackDownloaded}
+        onDownloadTrack={(tr) => {
+          install(activeAlbum?.title || 'Potlyfy', [tr]);
+        }}
       />
 
       {/* Cover Picker Modal: mounted ONLY when open (zero idle reconciliation!) */}
@@ -5072,7 +5363,7 @@ function MainApp() {
         mirrorRgb={mirrorRgb}
         albumCount={albums.length}
         trackCount={allUniqueTracks.length}
-        colorCacheSize={colorCacheRef.current.size}
+        colorCacheSize={colorCache.size}
         previewSamples={settingsPreviewSamples}
         historyEntries={playbackHistory}
         onPlayHistoryEntry={(entry) => {
@@ -5586,7 +5877,22 @@ function MainApp() {
           </ScrollView>
         ) : (
           <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 16 }}>
-            {homeMenuTrack && (
+            {homeMenuTrack?.isOnline && <>
+              <TouchableOpacity style={[styles.sheetItem,{flexDirection:'row',alignItems:'center',gap:12}]} onPress={()=>{setHomeMenuTrack(null);handleSearchArtistOnline(homeMenuTrack.artist);}}>
+                <User size={18} color={textPrimary}/><Text style={[styles.sheetItemText,{color:textPrimary}]}>{t('goArtist')}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[styles.sheetItem,{flexDirection:'row',alignItems:'center',gap:12}]} onPress={()=>{setHomeMenuTrack(null);handleCopyTrackLink(homeMenuTrack);}}>
+                <Copy size={18} color={textPrimary}/><Text style={[styles.sheetItemText,{color:textPrimary}]}>{t('copyLink')}</Text>
+              </TouchableOpacity>
+            </>}
+            {homeMenuTrack?.isOnline && <TouchableOpacity style={[styles.sheetItem,{flexDirection:'row',alignItems:'center',gap:12}]} onPress={()=>{
+              const album = albumsRef.current.find(a=>a.tracks.some(x=>x.id===homeMenuTrack.id));
+              if (album || !homeMenuTrack.onlineVideoId) install(album?.title || 'Potlyfy',[homeMenuTrack]);
+              else setOnlineDownloadItem({kind:'song',videoId:homeMenuTrack.onlineVideoId,title:homeMenuTrack.title,
+                artist:homeMenuTrack.artist,durationSec:homeMenuTrack.durationSec,thumbnailUrl:homeMenuTrack.coverUri||'',subtitle:''});
+              setHomeMenuTrack(null);
+            }}><Download color={textPrimary} size={18}/><Text style={[styles.sheetItemText,{color:textPrimary}]}>{t('offlineBtn')}</Text></TouchableOpacity>}
+            {homeMenuTrack && !homeMenuTrack.isOnline && (
               <TouchableOpacity
                 style={[styles.sheetItem, { flexDirection: 'row', alignItems: 'center', gap: 12 }]}
                 onPress={() => {
@@ -5626,27 +5932,14 @@ function MainApp() {
                 setHomeMenuTrack(null);
                 setHomeMenuSubView('actions');
                 if (!tr) return;
-                if (queueRef.current.length === 0) {
-                  originalQueueRef.current = [tr];
-                  loadAndPlayIndex([tr], 0, null);
-                } else {
-                  const insertAt = queueIndexRef.current + 1;
-                  const nextQ = [...queueRef.current];
-                  nextQ.splice(insertAt, 0, tr);
-                  try {
-                    playlist.insert({ uri: normalizeFileUri(tr.audioUri), name: tr.title }, insertAt);
-                    nativeQueueSigRef.current = nextQ.map((t) => t.audioUri).join('|');
-                  } catch {
-                    nativeQueueSigRef.current = '';
-                  }
-                  setQueue(nextQ);
-                }
+                enqueue(tr);
               }}
             >
               <Play size={18} color={textPrimary} />
               <Text style={[styles.sheetItemText, { color: textPrimary }]}>{t('playNext')}</Text>
             </TouchableOpacity>
 
+            {!homeMenuTrack?.isOnline && <>
             <TouchableOpacity
               style={[styles.sheetItem, { flexDirection: 'row', alignItems: 'center', gap: 12 }]}
               onPress={() => {
@@ -5689,6 +5982,7 @@ function MainApp() {
                 {t('deleteTrackFromDevice')}
               </Text>
             </TouchableOpacity>
+            </>}
           </ScrollView>
         )}
       </DraggableBottomSheet>
@@ -6347,6 +6641,69 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: CARD_GAP,
   },
+  speedDialGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  speedDialTile: {
+    width: Math.floor((SCREEN_W - 36 - 16) / 3),
+    aspectRatio: 1,
+    borderRadius: 12,
+    overflow: 'hidden',
+    backgroundColor: '#1a1c24',
+    position: 'relative',
+  },
+  speedDialImg: {
+    width: '100%',
+    height: '100%',
+  },
+  speedDialOverlay: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingHorizontal: 6,
+    paddingVertical: 5,
+    backgroundColor: 'rgba(0,0,0,0.52)',
+  },
+  speedDialTitle: {
+    color: '#ffffff',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  speedDialPin: {
+    position: 'absolute',
+    top: 5,
+    right: 5,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: 'rgba(0,0,0,0.58)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  homeSecHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  homeSecTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    letterSpacing: -0.3,
+  },
+  homeSeeAllPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 99,
+    borderWidth: 1,
+  },
+  homeSeeAllText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
   albumCard: {
     width: CARD_W,
     borderRadius: 18,
@@ -6456,15 +6813,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  ytmProgressWrap: { gap: 6, marginTop: 4 },
-  ytmProgressHead: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  ytmProgressTrack: {
-    height: 6,
-    borderRadius: 99,
-    backgroundColor: 'rgba(255,255,255,0.12)',
-    overflow: 'hidden',
-  },
-  ytmProgressFill: { height: '100%', borderRadius: 99 },
   dialogBackdrop: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.62)',
@@ -6484,13 +6832,6 @@ const styles = StyleSheet.create({
   },
   dialogBtns: { flexDirection: 'row', gap: 10, justifyContent: 'flex-end' },
   dialogBtn: { paddingHorizontal: 16, paddingVertical: 10, borderRadius: 12 },
-  sheetBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.6)',
-    justifyContent: 'flex-end',
-    padding: 16,
-  },
-  sheetBox: { borderRadius: 24, borderWidth: 1, padding: 18 },
   sheetTitle: { fontSize: 16, fontWeight: '800', marginBottom: 12 },
   sheetItem: { paddingVertical: 13 },
   sheetItemText: { fontSize: 15, fontWeight: '600' },
